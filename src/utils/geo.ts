@@ -1,8 +1,11 @@
 import type {
+  ClusterCoverRule,
   OrderedPhoto,
   PhotoRecord,
   RouteCluster,
   RouteStats,
+  VisualCluster,
+  VisualRouteSegment,
 } from '../types/photo';
 
 const EARTH_RADIUS_M = 6371000;
@@ -246,4 +249,182 @@ export function computeRoute(
   };
 
   return { orderedPhotos, clusters, segments, stats };
+}
+
+/**
+ * Projects a geographic coordinate into Web Mercator world pixel space
+ * at the given zoom level (256px tile convention).
+ */
+export function latLngToWorldPx(
+  lat: number,
+  lng: number,
+  zoom: number
+): [number, number] {
+  const scale = 256 * Math.pow(2, zoom);
+  const sinLat = Math.sin((lat * Math.PI) / 180);
+  const clampedSin = Math.max(-0.9999, Math.min(0.9999, sinLat));
+  const x = ((lng + 180) / 360) * scale;
+  const y =
+    (0.5 - Math.log((1 + clampedSin) / (1 - clampedSin)) / (4 * Math.PI)) *
+    scale;
+  return [x, y];
+}
+
+function pickCoverPhoto(
+  items: OrderedPhoto[],
+  coverRule: ClusterCoverRule,
+  preferredCoverIds: string[]
+): { coverPhoto: OrderedPhoto; isUserPinnedCover: boolean } {
+  // Check most recently pinned cover photo first
+  for (let i = preferredCoverIds.length - 1; i >= 0; i--) {
+    const pinnedId = preferredCoverIds[i];
+    const match = items.find((item) => item.id === pinnedId);
+    if (match) {
+      return { coverPhoto: match, isUserPinnedCover: true };
+    }
+  }
+
+  // Fallback to earliest/latest, preferring a photo with a valid thumbnail
+  if (coverRule === 'latest') {
+    const withThumb = [...items].reverse().find((item) => Boolean(item.thumbnail));
+    return {
+      coverPhoto: withThumb ?? items[items.length - 1],
+      isUserPinnedCover: false,
+    };
+  }
+
+  const withThumb = items.find((item) => Boolean(item.thumbnail));
+  return {
+    coverPhoto: withThumb ?? items[0],
+    isUserPinnedCover: false,
+  };
+}
+
+export interface VisualClusterResult {
+  visualClusters: VisualCluster[];
+  visualSegments: VisualRouteSegment[];
+}
+
+/**
+ * Groups ordered photos into screen-space clusters at the current zoom level.
+ * Zooming out merges nearby photos into a single marker with a selectable cover image;
+ * zooming in splits clusters apart into individual stops.
+ */
+export function computeVisualClusters(
+  orderedPhotos: OrderedPhoto[],
+  zoom: number,
+  radiusPx: number,
+  coverRule: ClusterCoverRule,
+  preferredCoverIds: string[]
+): VisualClusterResult {
+  if (orderedPhotos.length === 0) {
+    return { visualClusters: [], visualSegments: [] };
+  }
+
+  const groups: {
+    anchorX: number;
+    anchorY: number;
+    sumLat: number;
+    sumLng: number;
+    items: OrderedPhoto[];
+  }[] = [];
+
+  for (const photo of orderedPhotos) {
+    const [px, py] = latLngToWorldPx(photo.lat, photo.lng, zoom);
+    let bestGroup: (typeof groups)[number] | null = null;
+    let bestDist = Infinity;
+
+    for (const g of groups) {
+      const dx = g.anchorX - px;
+      const dy = g.anchorY - py;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= radiusPx && dist < bestDist) {
+        bestDist = dist;
+        bestGroup = g;
+      }
+    }
+
+    if (bestGroup) {
+      const n = bestGroup.items.length;
+      bestGroup.anchorX = (bestGroup.anchorX * n + px) / (n + 1);
+      bestGroup.anchorY = (bestGroup.anchorY * n + py) / (n + 1);
+      bestGroup.sumLat += photo.lat;
+      bestGroup.sumLng += photo.lng;
+      bestGroup.items.push(photo);
+    } else {
+      groups.push({
+        anchorX: px,
+        anchorY: py,
+        sumLat: photo.lat,
+        sumLng: photo.lng,
+        items: [photo],
+      });
+    }
+  }
+
+  const clusterByPhotoId = new Map<string, VisualCluster>();
+
+  const visualClusters: VisualCluster[] = groups.map((g) => {
+    const items = g.items;
+    const count = items.length;
+    const lat = g.sumLat / count;
+    const lng = g.sumLng / count;
+    const visualId = items.map((i) => i.id).join('|');
+    const { coverPhoto, isUserPinnedCover } = pickCoverPhoto(
+      items,
+      coverRule,
+      preferredCoverIds
+    );
+    const minOrder = items[0].order;
+    const maxOrder = items[items.length - 1].order;
+
+    const cluster: VisualCluster = {
+      visualId,
+      lat,
+      lng,
+      items,
+      coverPhoto,
+      isUserPinnedCover,
+      minOrder,
+      maxOrder,
+    };
+
+    for (const item of items) {
+      clusterByPhotoId.set(item.id, cluster);
+    }
+    return cluster;
+  });
+
+  // Build route segments between distinct visual clusters in chronological order
+  const visualSegments: VisualRouteSegment[] = [];
+  for (let i = 1; i < orderedPhotos.length; i++) {
+    const prevCluster = clusterByPhotoId.get(orderedPhotos[i - 1].id);
+    const currCluster = clusterByPhotoId.get(orderedPhotos[i].id);
+    if (!prevCluster || !currCluster) continue;
+    if (prevCluster.visualId === currCluster.visualId) continue;
+
+    const fromLabel =
+      prevCluster.items.length === 1
+        ? `#${prevCluster.minOrder}`
+        : `#${prevCluster.minOrder}–${prevCluster.maxOrder}`;
+    const toLabel =
+      currCluster.items.length === 1
+        ? `#${currCluster.minOrder}`
+        : `#${currCluster.minOrder}–${currCluster.maxOrder}`;
+
+    visualSegments.push({
+      from: [prevCluster.lat, prevCluster.lng],
+      to: [currCluster.lat, currCluster.lng],
+      fromLabel,
+      toLabel,
+      distanceMeters: haversineMeters(
+        prevCluster.lat,
+        prevCluster.lng,
+        currCluster.lat,
+        currCluster.lng
+      ),
+    });
+  }
+
+  return { visualClusters, visualSegments };
 }

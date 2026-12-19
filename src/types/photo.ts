@@ -3,6 +3,7 @@ export type TimeSource = 'exif' | 'file';
 export type FilterTab = 'all' | 'located' | 'missing' | 'skipped';
 export type MarkerMode = 'number' | 'thumbnail';
 export type MapStyleId = 'positron' | 'osm' | 'offline';
+export type ClusterCoverRule = 'earliest' | 'latest';
 
 export interface PhotoRecord {
   id: string;
@@ -46,6 +47,25 @@ export interface RouteCluster {
   lat: number;
   lng: number;
   items: OrderedPhoto[];
+}
+
+export interface VisualCluster {
+  visualId: string;
+  lat: number;
+  lng: number;
+  items: OrderedPhoto[];
+  coverPhoto: OrderedPhoto;
+  isUserPinnedCover: boolean;
+  minOrder: number;
+  maxOrder: number;
+}
+
+export interface VisualRouteSegment {
+  from: [number, number];
+  to: [number, number];
+  fromLabel: string;
+  toLabel: string;
+  distanceMeters: number;
 }
 
 export interface RouteStats {

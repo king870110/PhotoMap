@@ -6,6 +6,7 @@ import {
   MapPin,
   MapPinOff,
   RotateCcw,
+  Star,
   Trash2,
 } from 'lucide-react';
 import type { OrderedPhoto, PhotoRecord } from '../types/photo';
@@ -21,7 +22,9 @@ interface PhotoCardProps {
   totalStops: number;
   isActive: boolean;
   isPicking: boolean;
+  isPinnedCover: boolean;
   onToggleSelect: (id: string) => void;
+  onToggleCover: (id: string) => void;
   onFocus: (id: string) => void;
   onStartPick: (id: string) => void;
   onSetManualCoord: (id: string, lat: number, lng: number) => void;
@@ -42,7 +45,9 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({
   totalStops,
   isActive,
   isPicking,
+  isPinnedCover,
   onToggleSelect,
+  onToggleCover,
   onFocus,
   onStartPick,
   onSetManualCoord,
@@ -121,17 +126,41 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({
             <h4 className="pm-card-name" title={photo.relativePath}>
               {photo.name}
             </h4>
-            <button
-              type="button"
-              className="pm-icon-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRemove(photo.id);
-              }}
-              title="從清單移除"
-            >
-              <Trash2 size={13} />
-            </button>
+            <div className="pm-card-head-btns">
+              {hasCoord && (
+                <button
+                  type="button"
+                  className={`pm-icon-btn pm-cover-btn${
+                    isPinnedCover ? ' is-pinned' : ''
+                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleCover(photo.id);
+                  }}
+                  title={
+                    isPinnedCover
+                      ? '已設為區域聚合封面（點擊取消）'
+                      : '設為此區域的聚合封面照片'
+                  }
+                >
+                  <Star
+                    size={13}
+                    fill={isPinnedCover ? 'currentColor' : 'none'}
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                className="pm-icon-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemove(photo.id);
+                }}
+                title="從清單移除"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
           </div>
 
           <div className="pm-card-meta">
@@ -172,6 +201,9 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({
               <span className="pm-tag is-overlap">
                 重疊點 ×{routeInfo.clusterSize}
               </span>
+            )}
+            {isPinnedCover && hasCoord && (
+              <span className="pm-tag is-cover">★ 封面</span>
             )}
             {photo.isDemo && <span className="pm-tag is-demo">範例</span>}
           </div>

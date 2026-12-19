@@ -5,20 +5,25 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Grid2x2,
   Hash,
   Image as ImageIcon,
   Layers,
   Maximize2,
+  Star,
   X,
 } from 'lucide-react';
 import type {
+  ClusterCoverRule,
   MapStyleId,
   MarkerMode,
   OrderedPhoto,
   PhotoRecord,
+  VisualCluster,
 } from '../types/photo';
 import {
   computeBearingDeg,
+  computeVisualClusters,
   formatCoords,
   formatDateTime,
   formatDistance,
@@ -32,6 +37,12 @@ interface PhotoMapProps {
   onToggleRoute: () => void;
   markerMode: MarkerMode;
   onChangeMarkerMode: (mode: MarkerMode) => void;
+  clusteringEnabled: boolean;
+  onToggleClustering: () => void;
+  coverRule: ClusterCoverRule;
+  onChangeCoverRule: (rule: ClusterCoverRule) => void;
+  preferredCoverIds: string[];
+  onSetClusterCover: (photoId: string) => void;
   activePhotoId: string | null;
   onSelectPhoto: (id: string) => void;
   pickingPhoto: PhotoRecord | null;
@@ -43,6 +54,8 @@ interface PhotoMapProps {
 
 const DEFAULT_CENTER: [number, number] = [25.035, 121.545];
 const DEFAULT_ZOOM = 13;
+const CLUSTER_RADIUS_PX = 72;
+const UNCLUSTER_ZOOM = 18; // At zoom 18+, show all points individually (and fan out exact overlaps)
 
 // Inline SVG grid tile data URI so the map remains usable completely offline
 const OFFLINE_GRID_TILE = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(
@@ -59,6 +72,11 @@ const MAP_STYLE_LABELS: Record<MapStyleId, string> = {
   offline: '離線網格',
 };
 
+const COVER_RULE_LABELS: Record<ClusterCoverRule, string> = {
+  earliest: '封面：最早',
+  latest: '封面：最新',
+};
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -73,6 +91,12 @@ function getMarkerColor(order: number, total: number): string {
   if (order === 1) return '#059669'; // start
   if (order === total) return '#e11d48'; // end
   return '#0f766e'; // middle
+}
+
+function getClusterAccentColor(cluster: VisualCluster, total: number): string {
+  if (cluster.minOrder === 1 && cluster.maxOrder < total) return '#059669';
+  if (cluster.maxOrder === total && cluster.minOrder > 1) return '#e11d48';
+  return '#0f766e';
 }
 
 function createTileLayer(style: MapStyleId): L.TileLayer {
@@ -139,6 +163,47 @@ function buildMarkerIcon(
   });
 }
 
+function buildClusterIcon(
+  cluster: VisualCluster,
+  total: number,
+  isActive: boolean
+): L.DivIcon {
+  const color = getClusterAccentColor(cluster, total);
+  const cover = cluster.coverPhoto;
+  const count = cluster.items.length;
+  const activeClass = isActive ? ' is-active' : '';
+  const pinnedDot = cluster.isUserPinnedCover
+    ? `<span class="pm-cluster-pin" title="已自訂封面">★</span>`
+    : '';
+  const rangeLabel =
+    cluster.minOrder === cluster.maxOrder
+      ? `#${cluster.minOrder}`
+      : `#${cluster.minOrder}–${cluster.maxOrder}`;
+
+  const media = cover.thumbnail
+    ? `<img src="${escapeHtml(cover.thumbnail)}" alt="${escapeHtml(cover.name)}" />`
+    : `<div class="pm-cluster-noimg">${count}</div>`;
+
+  return L.divIcon({
+    className: 'pm-marker-wrapper',
+    html: `
+      <div class="pm-cluster-marker${activeClass}" style="--pin-color:${color}">
+        <div class="pm-cluster-stack"></div>
+        <div class="pm-cluster-card">
+          ${media}
+          ${pinnedDot}
+          <span class="pm-cluster-range">${rangeLabel}</span>
+        </div>
+        <span class="pm-cluster-count">${count}</span>
+      </div>
+    `,
+    iconSize: [58, 58],
+    iconAnchor: [29, 29],
+    popupAnchor: [0, -32],
+    tooltipAnchor: [0, -30],
+  });
+}
+
 function buildTooltipHtml(photo: OrderedPhoto, total: number): string {
   const color = getMarkerColor(photo.order, total);
   const thumb = photo.thumbnail
@@ -154,6 +219,27 @@ function buildTooltipHtml(photo: OrderedPhoto, total: number): string {
         </div>
         <div class="pm-tt-time">${escapeHtml(formatDateTime(photo.takenAt))}</div>
         <div class="pm-tt-coord">${formatCoords(photo.lat, photo.lng, 5)}</div>
+      </div>
+    </div>
+  `;
+}
+
+function buildClusterTooltipHtml(cluster: VisualCluster, total: number): string {
+  const color = getClusterAccentColor(cluster, total);
+  const cover = cluster.coverPhoto;
+  const thumb = cover.thumbnail
+    ? `<img class="pm-tt-thumb" src="${escapeHtml(cover.thumbnail)}" alt="" />`
+    : `<div class="pm-tt-thumb pm-tt-empty">${cluster.items.length}張</div>`;
+  return `
+    <div class="pm-tooltip">
+      ${thumb}
+      <div class="pm-tt-info">
+        <div class="pm-tt-title">
+          <span class="pm-tt-badge" style="background:${color}">${cluster.items.length} 張</span>
+          <span>區域聚合點</span>
+        </div>
+        <div class="pm-tt-time">順序 #${cluster.minOrder} – #${cluster.maxOrder}・點擊可選擇封面</div>
+        <div class="pm-tt-coord">目前封面：${escapeHtml(cover.name)}</div>
       </div>
     </div>
   `;
@@ -205,12 +291,71 @@ function buildPopupHtml(photo: OrderedPhoto, total: number): string {
   `;
 }
 
+function buildClusterPopupHtml(cluster: VisualCluster, total: number): string {
+  const color = getClusterAccentColor(cluster, total);
+  const encodedClusterId = escapeHtml(cluster.visualId);
+
+  const itemsHtml = cluster.items
+    .map((item) => {
+      const isCover = item.id === cluster.coverPhoto.id;
+      const thumb = item.thumbnail
+        ? `<img class="pm-cl-thumb" src="${escapeHtml(item.thumbnail)}" alt="" />`
+        : `<div class="pm-cl-thumb pm-cl-empty">無圖</div>`;
+      const encodedId = escapeHtml(item.id);
+      return `
+        <div class="pm-cl-item${isCover ? ' is-cover' : ''}">
+          <div class="pm-cl-thumb-wrap" data-focus-photo="${encodedId}" title="放大檢視此張">
+            ${thumb}
+            <span class="pm-cl-num" style="background:${getMarkerColor(item.order, total)}">${item.order}</span>
+          </div>
+          <div class="pm-cl-meta" data-focus-photo="${encodedId}">
+            <div class="pm-cl-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+            <div class="pm-cl-time">${escapeHtml(formatDateTime(item.takenAt))}</div>
+          </div>
+          <button
+            type="button"
+            class="pm-cl-cover-btn${isCover ? ' is-active' : ''}"
+            data-set-cover="${encodedId}"
+            data-cluster-id="${encodedClusterId}"
+            title="${isCover ? '目前封面照片' : '設為此區封面照片'}"
+          >
+            ${isCover ? '★ 封面' : '設封面'}
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="pm-cluster-popup">
+      <div class="pm-cl-head">
+        <div>
+          <span class="pm-cl-badge" style="background:${color}">${cluster.items.length} 張照片</span>
+          <strong>區域聚合預覽</strong>
+        </div>
+        <span class="pm-cl-range-txt">#${cluster.minOrder} – #${cluster.maxOrder}</span>
+      </div>
+      <div class="pm-cl-hint">點「設封面」可切換此聚合點顯示的代表圖片</div>
+      <div class="pm-cl-list">${itemsHtml}</div>
+      <button type="button" class="pm-cl-zoom-btn" data-zoom-cluster="${encodedClusterId}">
+        放大展開此區域（顯示更多點）
+      </button>
+    </div>
+  `;
+}
+
 export const PhotoMap: React.FC<PhotoMapProps> = ({
   route,
   showRoute,
   onToggleRoute,
   markerMode,
   onChangeMarkerMode,
+  clusteringEnabled,
+  onToggleClustering,
+  coverRule,
+  onChangeCoverRule,
+  preferredCoverIds,
+  onSetClusterCover,
   activePhotoId,
   onSelectPhoto,
   pickingPhoto,
@@ -226,19 +371,50 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
   const tetherLayerRef = useRef<L.LayerGroup | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
   const markersByIdRef = useRef<Map<string, L.Marker>>(new Map());
+  const clusterMarkersByIdRef = useRef<Map<string, L.Marker>>(new Map());
+  const visualClustersByIdRef = useRef<Map<string, VisualCluster>>(new Map());
+  const pendingReopenClusterRef = useRef<string | null>(null);
+  const pendingFocusPhotoRef = useRef<string | null>(null);
+
   const pickingPhotoRef = useRef<PhotoRecord | null>(null);
   const onPickRef = useRef(onPickCoordinate);
   const onSelectRef = useRef(onSelectPhoto);
+  const onSetCoverRef = useRef(onSetClusterCover);
+  const orderedPhotosRef = useRef<OrderedPhoto[]>([]);
   const lastFitSignatureRef = useRef<string>('');
   const lastFitNonceRef = useRef<number>(0);
 
   const [mapStyle, setMapStyle] = useState<MapStyleId>('osm');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
-  const [zoomVersion, setZoomVersion] = useState(0);
+  const [coverMenuOpen, setCoverMenuOpen] = useState(false);
+  const [currentZoom, setCurrentZoom] = useState(DEFAULT_ZOOM);
 
   pickingPhotoRef.current = pickingPhoto;
   onPickRef.current = onPickCoordinate;
   onSelectRef.current = onSelectPhoto;
+  onSetCoverRef.current = onSetClusterCover;
+  orderedPhotosRef.current = route.orderedPhotos;
+
+  const isClusteringActive = clusteringEnabled && currentZoom < UNCLUSTER_ZOOM;
+
+  const visualData = useMemo(() => {
+    if (!isClusteringActive) {
+      return null;
+    }
+    return computeVisualClusters(
+      route.orderedPhotos,
+      currentZoom,
+      CLUSTER_RADIUS_PX,
+      coverRule,
+      preferredCoverIds
+    );
+  }, [
+    isClusteringActive,
+    route.orderedPhotos,
+    currentZoom,
+    coverRule,
+    preferredCoverIds,
+  ]);
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -264,7 +440,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
     markerLayerRef.current = markerLayer;
 
     map.on('zoomend', () => {
-      setZoomVersion((v) => v + 1);
+      setCurrentZoom(map.getZoom());
     });
 
     map.on('click', (e: L.LeafletMouseEvent) => {
@@ -277,26 +453,87 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
       );
     });
 
-    // Delegate click event for popup "Copy coordinates" button
+    // Delegate click events for buttons inside Leaflet popups
     const onContainerClick = (evt: MouseEvent) => {
       const target = evt.target as HTMLElement | null;
-      const btn = target?.closest<HTMLButtonElement>('[data-copy-coord]');
-      if (!btn) return;
-      const coord = btn.getAttribute('data-copy-coord');
-      if (!coord) return;
-      navigator.clipboard?.writeText(coord).then(
-        () => {
-          btn.textContent = '已複製！';
-          btn.classList.add('is-copied');
-          window.setTimeout(() => {
-            btn.textContent = '複製經緯度';
-            btn.classList.remove('is-copied');
-          }, 1400);
-        },
-        () => {
-          btn.textContent = '複製失敗';
+      if (!target) return;
+
+      const copyBtn = target.closest<HTMLButtonElement>('[data-copy-coord]');
+      if (copyBtn) {
+        const coord = copyBtn.getAttribute('data-copy-coord');
+        if (!coord) return;
+        navigator.clipboard?.writeText(coord).then(
+          () => {
+            copyBtn.textContent = '已複製！';
+            copyBtn.classList.add('is-copied');
+            window.setTimeout(() => {
+              copyBtn.textContent = '複製經緯度';
+              copyBtn.classList.remove('is-copied');
+            }, 1400);
+          },
+          () => {
+            copyBtn.textContent = '複製失敗';
+          }
+        );
+        return;
+      }
+
+      const coverBtn = target.closest<HTMLButtonElement>('[data-set-cover]');
+      if (coverBtn) {
+        const photoId = coverBtn.getAttribute('data-set-cover');
+        const clusterId = coverBtn.getAttribute('data-cluster-id');
+        if (photoId) {
+          if (clusterId) pendingReopenClusterRef.current = clusterId;
+          onSetCoverRef.current(photoId);
         }
-      );
+        return;
+      }
+
+      const zoomClusterBtn =
+        target.closest<HTMLButtonElement>('[data-zoom-cluster]');
+      if (zoomClusterBtn) {
+        const clusterId = zoomClusterBtn.getAttribute('data-zoom-cluster');
+        if (!clusterId) return;
+        const cluster = visualClustersByIdRef.current.get(clusterId);
+        if (!cluster) return;
+        map.closePopup();
+
+        const bounds = L.latLngBounds(
+          cluster.items.map((p) => [p.lat, p.lng] as [number, number])
+        );
+        const isTightOverlap =
+          bounds.getNorthEast().distanceTo(bounds.getSouthWest()) < 25;
+        if (isTightOverlap) {
+          map.flyTo([cluster.lat, cluster.lng], UNCLUSTER_ZOOM, {
+            duration: 0.45,
+          });
+        } else {
+          const nextZoom = Math.min(
+            UNCLUSTER_ZOOM,
+            Math.max(map.getZoom() + 2, map.getBoundsZoom(bounds, false, L.point(80, 80)))
+          );
+          map.flyTo(bounds.getCenter(), nextZoom, { duration: 0.45 });
+        }
+        return;
+      }
+
+      const focusEl = target.closest<HTMLElement>('[data-focus-photo]');
+      if (focusEl) {
+        const photoId = focusEl.getAttribute('data-focus-photo');
+        if (!photoId) return;
+        const photo = orderedPhotosRef.current.find((p) => p.id === photoId);
+        if (!photo) return;
+        onSelectRef.current(photo.id);
+        map.closePopup();
+        pendingFocusPhotoRef.current = photo.id;
+        map.flyTo([photo.lat, photo.lng], UNCLUSTER_ZOOM, { duration: 0.45 });
+        window.setTimeout(() => {
+          if (pendingFocusPhotoRef.current === photo.id) {
+            markersByIdRef.current.get(photo.id)?.openPopup();
+            pendingFocusPhotoRef.current = null;
+          }
+        }, 520);
+      }
     };
 
     const el = containerRef.current;
@@ -332,19 +569,30 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pickingPhoto, onCancelPick]);
 
-  // Render route polylines & directional arrows
+  // Render route polylines & directional arrows (cluster-aware when zoomed out)
   useEffect(() => {
     const map = mapRef.current;
     const routeLayer = routeLayerRef.current;
     if (!map || !routeLayer) return;
 
     routeLayer.clearLayers();
-    if (!showRoute || route.segments.length === 0) return;
+    if (!showRoute) return;
 
-    route.segments.forEach((seg) => {
+    const segmentsToDraw = visualData
+      ? visualData.visualSegments.map((s) => ({
+          from: s.from,
+          to: s.to,
+          label: `${s.fromLabel} → ${s.toLabel}・${formatDistance(s.distanceMeters)}`,
+        }))
+      : route.segments.map((s) => ({
+          from: s.from,
+          to: s.to,
+          label: `#${s.fromOrder} → #${s.toOrder}・${formatDistance(s.distanceMeters)}`,
+        }));
+
+    segmentsToDraw.forEach((seg) => {
       const latlngs: [number, number][] = [seg.from, seg.to];
 
-      // Subtle white casing for crisp contrast on busy streets
       L.polyline(latlngs, {
         color: '#ffffff',
         weight: 6.5,
@@ -354,7 +602,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         interactive: false,
       }).addTo(routeLayer);
 
-      // Primary route line
       L.polyline(latlngs, {
         color: '#0f766e',
         weight: 3.5,
@@ -363,17 +610,16 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         lineCap: 'round',
         lineJoin: 'round',
       })
-        .bindTooltip(
-          `#${seg.fromOrder} → #${seg.toOrder}・${formatDistance(seg.distanceMeters)}`,
-          { sticky: true, direction: 'top', className: 'pm-seg-tooltip' }
-        )
+        .bindTooltip(seg.label, {
+          sticky: true,
+          direction: 'top',
+          className: 'pm-seg-tooltip',
+        })
         .addTo(routeLayer);
 
-      // Directional chevron at segment midpoint if segment spans enough screen pixels
       const p1 = map.latLngToLayerPoint(seg.from);
       const p2 = map.latLngToLayerPoint(seg.to);
-      const pixelLen = p1.distanceTo(p2);
-      if (pixelLen >= 48) {
+      if (p1.distanceTo(p2) >= 54) {
         const midLat = (seg.from[0] + seg.to[0]) / 2;
         const midLng = (seg.from[1] + seg.to[1]) / 2;
         const bearing = computeBearingDeg(
@@ -395,9 +641,9 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         }).addTo(routeLayer);
       }
     });
-  }, [route, showRoute, zoomVersion]);
+  }, [route, visualData, showRoute, currentZoom]);
 
-  // Render markers with screen-pixel fan-out for overlapping/very close coordinates
+  // Render markers: either zoom-clustered cover badges OR expanded individual/fanned markers
   useEffect(() => {
     const map = mapRef.current;
     const markerLayer = markerLayerRef.current;
@@ -407,10 +653,76 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
     markerLayer.clearLayers();
     tetherLayer.clearLayers();
     markersByIdRef.current.clear();
+    clusterMarkersByIdRef.current.clear();
+    visualClustersByIdRef.current.clear();
 
     const total = route.orderedPhotos.length;
     if (total === 0) return;
 
+    if (visualData) {
+      visualData.visualClusters.forEach((cluster) => {
+        visualClustersByIdRef.current.set(cluster.visualId, cluster);
+
+        if (cluster.items.length === 1) {
+          const photo = cluster.items[0];
+          const isActive = photo.id === activePhotoId;
+          const marker = L.marker([photo.lat, photo.lng], {
+            icon: buildMarkerIcon(photo, total, markerMode, isActive),
+            zIndexOffset:
+              isActive ? 1000 : photo.order === total ? 200 : photo.order,
+          });
+          marker.bindTooltip(buildTooltipHtml(photo, total), {
+            direction: 'top',
+            offset: [0, -6],
+            className: 'pm-tooltip-shell',
+            opacity: 1,
+          });
+          marker.bindPopup(buildPopupHtml(photo, total), {
+            maxWidth: 270,
+            className: 'pm-popup-shell',
+          });
+          marker.on('click', () => {
+            if (pickingPhotoRef.current) return;
+            onSelectRef.current(photo.id);
+          });
+          marker.addTo(markerLayer);
+          markersByIdRef.current.set(photo.id, marker);
+        } else {
+          const containsActive = cluster.items.some(
+            (i) => i.id === activePhotoId
+          );
+          const marker = L.marker([cluster.lat, cluster.lng], {
+            icon: buildClusterIcon(cluster, total, containsActive),
+            zIndexOffset: containsActive ? 900 : 300 + cluster.items.length,
+          });
+          marker.bindTooltip(buildClusterTooltipHtml(cluster, total), {
+            direction: 'top',
+            offset: [0, -8],
+            className: 'pm-tooltip-shell',
+            opacity: 1,
+          });
+          marker.bindPopup(buildClusterPopupHtml(cluster, total), {
+            maxWidth: 310,
+            className: 'pm-popup-shell pm-cluster-popup-shell',
+          });
+          marker.addTo(markerLayer);
+          clusterMarkersByIdRef.current.set(cluster.visualId, marker);
+        }
+      });
+
+      // Re-open cluster popup seamlessly after user picks a new cover image
+      if (pendingReopenClusterRef.current) {
+        const reopenId = pendingReopenClusterRef.current;
+        pendingReopenClusterRef.current = null;
+        const targetMarker = clusterMarkersByIdRef.current.get(reopenId);
+        if (targetMarker) {
+          targetMarker.openPopup();
+        }
+      }
+      return;
+    }
+
+    // Fully expanded mode (clustering disabled OR zoom >= UNCLUSTER_ZOOM)
     const ringRadiusPx = markerMode === 'thumbnail' ? 36 : 26;
 
     route.clusters.forEach((cluster) => {
@@ -418,7 +730,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
       const anchorLatLng = L.latLng(cluster.lat, cluster.lng);
       const anchorPt = map.latLngToLayerPoint(anchorLatLng);
 
-      // Draw exact GPS anchor dot & subtle tether lines when multiple photos overlap
       if (count > 1) {
         L.circleMarker(anchorLatLng, {
           radius: 4.5,
@@ -434,7 +745,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         let displayLatLng = L.latLng(photo.lat, photo.lng);
 
         if (count > 1) {
-          // Fan out evenly in a circle (or spiral ring if > 8 photos) around true anchor
           const ringIndex = Math.floor(idx / 8);
           const idxInRing = idx % 8;
           const itemsInRing = Math.min(8, count - ringIndex * 8);
@@ -447,7 +757,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
           );
           displayLatLng = map.layerPointToLatLng(offsetPt);
 
-          // Connecting tether back to true GPS position
           L.polyline([anchorLatLng, displayLatLng], {
             color: '#475569',
             weight: 1.5,
@@ -460,7 +769,8 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         const isActive = photo.id === activePhotoId;
         const marker = L.marker(displayLatLng, {
           icon: buildMarkerIcon(photo, total, markerMode, isActive),
-          zIndexOffset: isActive ? 1000 : photo.order === total ? 200 : photo.order,
+          zIndexOffset:
+            isActive ? 1000 : photo.order === total ? 200 : photo.order,
         });
 
         marker.bindTooltip(buildTooltipHtml(photo, total), {
@@ -484,9 +794,19 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         markersByIdRef.current.set(photo.id, marker);
       });
     });
-  }, [route, markerMode, activePhotoId, zoomVersion]);
 
-  // Fit bounds automatically when route membership changes meaningfully or user requests fit
+    if (pendingFocusPhotoRef.current) {
+      const targetMarker = markersByIdRef.current.get(
+        pendingFocusPhotoRef.current
+      );
+      if (targetMarker) {
+        targetMarker.openPopup();
+        pendingFocusPhotoRef.current = null;
+      }
+    }
+  }, [route, visualData, markerMode, activePhotoId, currentZoom]);
+
+  // Fit bounds automatically on initial import or explicit fit trigger
   const fitSignature = useMemo(
     () =>
       route.orderedPhotos
@@ -524,13 +844,21 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
     const target = route.orderedPhotos.find((p) => p.id === focusRequest.id);
     if (!target) return;
 
-    const targetZoom = Math.max(map.getZoom(), 15);
-    map.flyTo([target.lat, target.lng], targetZoom, { duration: 0.55 });
+    const alreadySingleMarker = markersByIdRef.current.has(target.id);
+    const targetZoom = alreadySingleMarker
+      ? Math.max(map.getZoom(), 15)
+      : UNCLUSTER_ZOOM;
+
+    pendingFocusPhotoRef.current = target.id;
+    map.flyTo([target.lat, target.lng], targetZoom, { duration: 0.5 });
 
     window.setTimeout(() => {
       const marker = markersByIdRef.current.get(target.id);
-      if (marker) marker.openPopup();
-    }, 320);
+      if (marker) {
+        marker.openPopup();
+        pendingFocusPhotoRef.current = null;
+      }
+    }, 560);
   }, [focusRequest, route.orderedPhotos]);
 
   const handleFitBounds = () => {
@@ -547,6 +875,11 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
       ? formatDuration(route.stats.endTime - route.stats.startTime)
       : null;
 
+  const visibleMarkerCount = visualData
+    ? visualData.visualClusters.length
+    : route.orderedPhotos.length;
+  const isCurrentlyMerged = visibleMarkerCount < route.orderedPhotos.length;
+
   return (
     <div className={`pm-map-stage${pickingPhoto ? ' is-picking' : ''}`}>
       <div ref={containerRef} className="pm-map-canvas" />
@@ -556,7 +889,8 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         <div className="pm-pick-banner" role="status">
           <Crosshair size={16} />
           <span>
-            請在地圖上點擊位置，為 <strong>{pickingPhoto.name}</strong> 指定座標（按 Esc 取消）
+            請在地圖上點擊位置，為 <strong>{pickingPhoto.name}</strong>{' '}
+            指定座標（按 Esc 取消）
           </span>
           <button type="button" onClick={onCancelPick} className="pm-pick-cancel">
             <X size={14} /> 取消
@@ -566,6 +900,57 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 
       {/* Top-right map toolbar */}
       <div className="pm-map-controls">
+        <button
+          type="button"
+          className={`pm-ctrl-btn${clusteringEnabled ? ' is-active' : ''}`}
+          onClick={onToggleClustering}
+          title="放大顯示更多點，縮小自動聚合成單一代表圖"
+        >
+          <Grid2x2 size={15} />
+          <span>{clusteringEnabled ? '區域聚合' : '全部展開'}</span>
+        </button>
+
+        {clusteringEnabled && (
+          <div className="pm-style-picker">
+            <button
+              type="button"
+              className="pm-ctrl-btn"
+              onClick={() => {
+                setCoverMenuOpen((v) => !v);
+                setStyleMenuOpen(false);
+              }}
+              title="設定聚合點預設顯示的封面照片規則"
+            >
+              <Star size={14} />
+              <span>{COVER_RULE_LABELS[coverRule]}</span>
+            </button>
+            {coverMenuOpen && (
+              <div className="pm-style-menu">
+                {(Object.keys(COVER_RULE_LABELS) as ClusterCoverRule[]).map(
+                  (rule) => (
+                    <button
+                      key={rule}
+                      type="button"
+                      className={coverRule === rule ? 'is-active' : ''}
+                      onClick={() => {
+                        onChangeCoverRule(rule);
+                        setCoverMenuOpen(false);
+                      }}
+                    >
+                      {rule === 'earliest'
+                        ? '最早一張（預設）'
+                        : '最新一張'}
+                    </button>
+                  )
+                )}
+                <div className="pm-menu-note">
+                  也可點選聚合點或清單 ★ 指定單張封面
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           className={`pm-ctrl-btn${showRoute ? ' is-active' : ''}`}
@@ -612,7 +997,10 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
           <button
             type="button"
             className="pm-ctrl-btn"
-            onClick={() => setStyleMenuOpen((v) => !v)}
+            onClick={() => {
+              setStyleMenuOpen((v) => !v);
+              setCoverMenuOpen(false);
+            }}
             title="切換底圖"
           >
             <Layers size={15} />
@@ -642,8 +1030,19 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
       {route.stats.stopCount > 0 && (
         <div className="pm-stats-pill">
           <div className="pm-stat">
-            <span className="pm-stat-label">標記照片</span>
-            <strong>{route.stats.stopCount} 張</strong>
+            <span className="pm-stat-label">
+              {isCurrentlyMerged ? '顯示點 / 總數' : '標記照片'}
+            </span>
+            <strong>
+              {isCurrentlyMerged
+                ? `${visibleMarkerCount} / ${route.stats.stopCount} 張`
+                : `${route.stats.stopCount} 張`}
+            </strong>
+          </div>
+          <div className="pm-stat-divider" />
+          <div className="pm-stat">
+            <span className="pm-stat-label">縮放層級</span>
+            <strong>Z{currentZoom}</strong>
           </div>
           <div className="pm-stat-divider" />
           <div className="pm-stat">
@@ -656,15 +1055,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
               <div className="pm-stat">
                 <span className="pm-stat-label">時間跨度</span>
                 <strong>{durationText}</strong>
-              </div>
-            </>
-          )}
-          {route.stats.overlapClusterCount > 0 && (
-            <>
-              <div className="pm-stat-divider" />
-              <div className="pm-stat">
-                <span className="pm-stat-label">重疊展開</span>
-                <strong>{route.stats.overlapClusterCount} 群</strong>
               </div>
             </>
           )}

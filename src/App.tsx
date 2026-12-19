@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ClusterCoverRule,
   FilterTab,
   MarkerMode,
   ParseProgress,
@@ -114,6 +115,10 @@ export function App() {
   const [dateTo, setDateTo] = useState('');
   const [showRoute, setShowRoute] = useState(true);
   const [markerMode, setMarkerMode] = useState<MarkerMode>('number');
+  const [clusteringEnabled, setClusteringEnabled] = useState(true);
+  const [clusterCoverRule, setClusterCoverRule] =
+    useState<ClusterCoverRule>('earliest');
+  const [preferredCoverIds, setPreferredCoverIds] = useState<string[]>([]);
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
   const [pickingPhotoId, setPickingPhotoId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{
@@ -349,8 +354,20 @@ export function App() {
 
   const handleRemovePhoto = (id: string) => {
     setPhotos((prev) => prev.filter((p) => p.id !== id));
+    setPreferredCoverIds((prev) => prev.filter((x) => x !== id));
     if (activePhotoId === id) setActivePhotoId(null);
     if (pickingPhotoId === id) setPickingPhotoId(null);
+  };
+
+  const handleToggleCover = (id: string) => {
+    setPreferredCoverIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleSetClusterCover = (id: string) => {
+    // Move id to end so it takes highest priority inside its merged cluster
+    setPreferredCoverIds((prev) => [...prev.filter((x) => x !== id), id]);
   };
 
   const handleBulkSelect = (selected: boolean) => {
@@ -367,6 +384,7 @@ export function App() {
   const handleClearAll = () => {
     setPhotos([]);
     setSkippedFiles([]);
+    setPreferredCoverIds([]);
     setActivePhotoId(null);
     setPickingPhotoId(null);
     setNotice(null);
@@ -641,7 +659,9 @@ export function App() {
                     totalStops={route.orderedPhotos.length}
                     isActive={activePhotoId === photo.id}
                     isPicking={pickingPhotoId === photo.id}
+                    isPinnedCover={preferredCoverIds.includes(photo.id)}
                     onToggleSelect={handleToggleSelect}
+                    onToggleCover={handleToggleCover}
                     onFocus={handleFocusPhoto}
                     onStartPick={(id) =>
                       setPickingPhotoId((prev) => (prev === id ? null : id))
@@ -665,6 +685,12 @@ export function App() {
           onToggleRoute={() => setShowRoute((v) => !v)}
           markerMode={markerMode}
           onChangeMarkerMode={setMarkerMode}
+          clusteringEnabled={clusteringEnabled}
+          onToggleClustering={() => setClusteringEnabled((v) => !v)}
+          coverRule={clusterCoverRule}
+          onChangeCoverRule={setClusterCoverRule}
+          preferredCoverIds={preferredCoverIds}
+          onSetClusterCover={handleSetClusterCover}
           activePhotoId={activePhotoId}
           onSelectPhoto={(id) => setActivePhotoId(id)}
           pickingPhoto={pickingPhoto}
