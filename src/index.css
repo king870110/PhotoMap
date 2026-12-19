@@ -168,6 +168,38 @@ input {
   background: #fcfdfd;
 }
 
+.pm-folder-bar {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.pm-folder-current {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pm-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-folder-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.pm-empty-pick {
+  margin-bottom: 12px;
+  flex: none;
+  padding: 0 16px;
+}
+
 .pm-btn-primary,
 .pm-btn-secondary,
 .pm-btn-demo {

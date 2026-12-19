@@ -11,6 +11,7 @@ const STORE_PHOTOS = 'photos';
 const STORE_META = 'meta';
 const META_KEY_PREFS = 'prefs';
 const META_KEY_SKIPPED = 'skipped';
+const META_KEY_DIRECTORY = 'directory';
 
 export interface PersistedPrefs {
   preferredCoverIds: string[];
@@ -137,6 +138,91 @@ export async function saveMetaToStorage(
       const store = tx.objectStore(STORE_META);
       store.put({ key: META_KEY_PREFS, value: prefs });
       store.put({ key: META_KEY_SKIPPED, value: skippedFiles });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function loadDirectoryHandle(): Promise<FileSystemDirectoryHandle | null> {
+  const db = await openDb();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).get(META_KEY_DIRECTORY);
+      tx.oncomplete = () => {
+        db.close();
+        const row = req.result as { key: string; value: unknown } | undefined;
+        const value = row?.value;
+        if (
+          value &&
+          typeof value === 'object' &&
+          'kind' in value &&
+          (value as FileSystemHandle).kind === 'directory'
+        ) {
+          resolve(value as FileSystemDirectoryHandle);
+          return;
+        }
+        resolve(null);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function saveDirectoryHandle(
+  handle: FileSystemDirectoryHandle
+): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_META, 'readwrite');
+      tx.objectStore(STORE_META).put({
+        key: META_KEY_DIRECTORY,
+        value: handle,
+      });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function clearDirectoryHandle(): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_META, 'readwrite');
+      tx.objectStore(STORE_META).delete(META_KEY_DIRECTORY);
       tx.oncomplete = () => {
         db.close();
         resolve();

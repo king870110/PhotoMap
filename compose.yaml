@@ -7,4 +7,7 @@ services:
     container_name: photomap
     ports:
       - "${PORT:-8080}:80"
+    volumes:
+      # 將本機照片資料夾以唯讀方式掛載進容器；可於 .env 設定 PHOTOS_DIR 指定任意路徑
+      - "${PHOTOS_DIR:-./photos}:/usr/share/nginx/photos:ro"
     restart: unless-stopped

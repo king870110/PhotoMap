@@ -23,6 +23,7 @@ export interface PhotoRecord {
   width?: number;
   height?: number;
   isDemo?: boolean;
+  source?: 'upload' | 'folder' | 'demo';
 }
 
 export interface SkippedFile {

@@ -3,3 +3,6 @@ dist
 .DS_Store
 *.local
 *.tsbuildinfo
+.env
+photos/*
+!photos/.gitkeep

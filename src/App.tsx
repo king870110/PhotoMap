@@ -3,14 +3,13 @@ import {
   AlertTriangle,
   CheckSquare,
   FolderOpen,
-  ImagePlus,
   Loader2,
   Map as MapIcon,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Square,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -27,14 +26,24 @@ import {
   isValidCoord,
   toLocalDateKey,
 } from './utils/geo';
-import { parsePhotoBatch } from './utils/photoParser';
+import { buildFileId, parsePhotoBatch } from './utils/photoParser';
 import { createDemoPhotos } from './utils/demoData';
 import {
+  clearDirectoryHandle,
   clearPersistedStorage,
+  loadDirectoryHandle,
   loadPersistedState,
+  saveDirectoryHandle,
   saveMetaToStorage,
   savePhotosToStorage,
 } from './utils/storage';
+import {
+  collectFolderImageFiles,
+  pickDirectory,
+  queryDirectoryPermission,
+  requestDirectoryPermission,
+  supportsDirectoryPicker,
+} from './utils/localFolder';
 import { FilterBar } from './components/FilterBar';
 import { PhotoCard } from './components/PhotoCard';
 import { PhotoMap } from './components/PhotoMap';
@@ -44,72 +53,8 @@ interface NoticeState {
   message: string;
 }
 
-/**
- * Recursively extracts File objects from dropped DataTransfer items,
- * supporting both individual files and folders.
- */
-async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
-  const items = Array.from(dataTransfer.items || []);
-  const entries = items
-    .map((item) => item.webkitGetAsEntry?.())
-    .filter((e): e is FileSystemEntry => e !== null && e !== undefined);
-
-  if (entries.length === 0) {
-    return Array.from(dataTransfer.files || []);
-  }
-
-  const collected: File[] = [];
-
-  const walk = async (entry: FileSystemEntry, prefix = ''): Promise<void> => {
-    if (entry.isFile) {
-      await new Promise<void>((resolve) => {
-        (entry as FileSystemFileEntry).file(
-          (file) => {
-            if (prefix) {
-              try {
-                Object.defineProperty(file, 'webkitRelativePath', {
-                  value: `${prefix}/${file.name}`,
-                  configurable: true,
-                });
-              } catch {
-                // Ignore if property is non-configurable in this browser
-              }
-            }
-            collected.push(file);
-            resolve();
-          },
-          () => resolve()
-        );
-      });
-    } else if (entry.isDirectory) {
-      const reader = (entry as FileSystemDirectoryEntry).createReader();
-      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
-      await new Promise<void>((resolve) => {
-        const readBatch = () => {
-          reader.readEntries(
-            async (batch) => {
-              if (batch.length === 0) {
-                resolve();
-                return;
-              }
-              for (const child of batch) {
-                await walk(child, nextPrefix);
-              }
-              readBatch();
-            },
-            () => resolve()
-          );
-        };
-        readBatch();
-      });
-    }
-  };
-
-  for (const entry of entries) {
-    await walk(entry);
-  }
-
-  return collected;
+function isDemoPhoto(photo: PhotoRecord): boolean {
+  return Boolean(photo.isDemo || photo.source === 'demo');
 }
 
 export function App() {
@@ -134,29 +79,152 @@ export function App() {
   const [fitBoundsNonce, setFitBoundsNonce] = useState(0);
   const [parsing, setParsing] = useState<ParseProgress | null>(null);
   const [notice, setNotice] = useState<NoticeState | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [folderNeedsGrant, setFolderNeedsGrant] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
-  const dragCounterRef = useRef(0);
+  const folderHandleRef = useRef<FileSystemDirectoryHandle | null>(null);
   const hasHydratedRef = useRef(false);
+  const scanGenRef = useRef(0);
 
-  // Restore saved photos & preferences from local IndexedDB on mount
+  const applyImageFiles = useCallback(
+    async (
+      files: File[],
+      label: string,
+      baselinePhotos: PhotoRecord[],
+      baselineSkipped: SkippedFile[],
+      preserveEdits: boolean,
+      scanGeneration?: number
+    ) => {
+      const generation = scanGeneration ?? ++scanGenRef.current;
+      setNotice(null);
+      setParsing({
+        done: 0,
+        total: Math.max(files.length, 1),
+        currentName: '正在讀取照片…',
+      });
+
+      const demoPhotos = baselinePhotos.filter(isDemoPhoto);
+      const previous = preserveEdits
+        ? baselinePhotos.filter((photo) => !isDemoPhoto(photo))
+        : [];
+      const fileIds = new Set(files.map((file) => buildFileId(file)));
+      const kept = previous.filter((photo) => fileIds.has(photo.id));
+      const keptIds = new Set<string>([
+        ...kept.map((photo) => photo.id),
+        ...(preserveEdits
+          ? baselineSkipped.filter((file) => fileIds.has(file.id)).map((file) => file.id)
+          : []),
+      ]);
+
+      const result = await parsePhotoBatch(
+        files,
+        keptIds,
+        (progress) => {
+          if (generation !== scanGenRef.current) return;
+          setParsing(progress);
+        },
+        4
+      );
+
+      if (generation !== scanGenRef.current) return;
+
+      const mergedNew = result.photos.map((photo) => {
+        const tagged: PhotoRecord = { ...photo, source: 'folder' };
+        if (!preserveEdits) return tagged;
+        const prev = previous.find((item) => item.relativePath === photo.relativePath);
+        if (!prev) return tagged;
+        if (prev.coordSource === 'manual' && isValidCoord(prev.lat, prev.lng)) {
+          return {
+            ...tagged,
+            lat: prev.lat,
+            lng: prev.lng,
+            coordSource: 'manual' as const,
+            selected: prev.selected,
+          };
+        }
+        return { ...tagged, selected: prev.selected };
+      });
+
+      const nextPhotos = [
+        ...demoPhotos,
+        ...kept.map((photo) => ({ ...photo, source: 'folder' as const })),
+        ...mergedNew,
+      ];
+      const keptSkipped = preserveEdits
+        ? baselineSkipped.filter((file) => fileIds.has(file.id))
+        : [];
+
+      setPhotos(nextPhotos);
+      setSkippedFiles([...keptSkipped, ...result.skipped]);
+      setPreferredCoverIds((prevIds) => {
+        const pathByOldId = new Map(previous.map((photo) => [photo.id, photo.relativePath]));
+        const idByPath = new Map(
+          nextPhotos.map((photo) => [photo.relativePath, photo.id])
+        );
+        const alive = new Set(nextPhotos.map((photo) => photo.id));
+        const remapped = prevIds.map((id) => {
+          const path = pathByOldId.get(id);
+          if (!path) return id;
+          return idByPath.get(path) ?? id;
+        });
+        return remapped.filter(
+          (id, index) => alive.has(id) && remapped.indexOf(id) === index
+        );
+      });
+
+      if (mergedNew.length > 0 || kept.length !== previous.length) {
+        setFitBoundsNonce((n) => n + 1);
+      }
+      setParsing(null);
+
+      const folderPhotos = nextPhotos.filter((photo) => !isDemoPhoto(photo));
+      const located = folderPhotos.filter((photo) =>
+        isValidCoord(photo.lat, photo.lng)
+      ).length;
+      const missing = folderPhotos.length - located;
+      if (folderPhotos.length === 0) {
+        setNotice({
+          tone: 'warning',
+          message: `資料夾「${label}」裡沒有可讀取的照片（支援 JPG / PNG / WebP / HEIC / TIFF）`,
+        });
+        return;
+      }
+      const parts = [
+        `已讀取資料夾「${label}」：${folderPhotos.length} 張照片（${located} 張有定位${
+          missing > 0 ? `、${missing} 張無定位` : ''
+        }）`,
+      ];
+      if (result.skipped.length > 0) {
+        parts.push(`略過 ${result.skipped.length} 個無法讀取的檔案`);
+      }
+      setNotice({
+        tone: result.skipped.length > 0 || missing > 0 ? 'warning' : 'info',
+        message: parts.join('・'),
+      });
+    },
+    []
+  );
+
+  // Restore saved photos, then reopen the remembered folder when permission allows.
   useEffect(() => {
     let active = true;
-    void loadPersistedState().then((saved) => {
+    void (async () => {
+      const [saved, handle] = await Promise.all([
+        loadPersistedState(),
+        loadDirectoryHandle(),
+      ]);
       if (!active) return;
+
+      const baselinePhotos = saved?.photos ?? [];
+      const baselineSkipped = saved?.skippedFiles ?? [];
       if (saved) {
-        if (saved.photos.length > 0) {
-          setPhotos(saved.photos);
+        if (baselinePhotos.length > 0) {
+          setPhotos(baselinePhotos);
           setFitBoundsNonce((n) => n + 1);
-          setNotice({
-            tone: 'info',
-            message: `已自動還原上次匯入的 ${saved.photos.length} 張照片（本機 IndexedDB 快取，無須重新匯入）`,
-          });
         }
-        if (saved.skippedFiles.length > 0) {
-          setSkippedFiles(saved.skippedFiles);
+        if (baselineSkipped.length > 0) {
+          setSkippedFiles(baselineSkipped);
         }
         if (saved.prefs.preferredCoverIds) {
           setPreferredCoverIds(saved.prefs.preferredCoverIds);
@@ -175,11 +243,72 @@ export function App() {
         }
       }
       hasHydratedRef.current = true;
-    });
+
+      if (!handle) {
+        if (baselinePhotos.length > 0) {
+          setNotice({
+            tone: 'info',
+            message: `已還原上次的 ${baselinePhotos.length} 張照片。選擇資料夾後會改以該資料夾為來源。`,
+          });
+        }
+        return;
+      }
+
+      folderHandleRef.current = handle;
+      setFolderName(handle.name);
+      const generation = ++scanGenRef.current;
+      let permission: PermissionState = 'prompt';
+      try {
+        permission = await queryDirectoryPermission(handle);
+      } catch {
+        permission = 'prompt';
+      }
+      if (!active || generation !== scanGenRef.current) return;
+      if (permission === 'granted') {
+        let files: File[] = [];
+        try {
+          setParsing({ done: 0, total: 0, currentName: '正在掃描資料夾…' });
+          files = await collectFolderImageFiles(handle, (name, count) => {
+            if (!active || generation !== scanGenRef.current) return;
+            setParsing({
+              done: 0,
+              total: 0,
+              currentName: `正在掃描資料夾… ${name}（${count}）`,
+            });
+          });
+        } catch {
+          if (!active || generation !== scanGenRef.current) return;
+          setParsing(null);
+          setFolderNeedsGrant(true);
+          setNotice({
+            tone: 'warning',
+            message: `無法讀取資料夾「${handle.name}」，請按「繼續使用此資料夾」重新授權。`,
+          });
+          return;
+        }
+        if (!active || generation !== scanGenRef.current) return;
+        await applyImageFiles(
+          files,
+          handle.name,
+          baselinePhotos,
+          baselineSkipped,
+          true,
+          generation
+        );
+        return;
+      }
+
+      setFolderNeedsGrant(true);
+      setNotice({
+        tone: 'info',
+        message: `已記住資料夾「${handle.name}」。按下「繼續使用此資料夾」即可重新讀取。`,
+      });
+    })();
     return () => {
       active = false;
+      scanGenRef.current += 1;
     };
-  }, []);
+  }, [applyImageFiles]);
 
   // Auto-save photos whenever list changes (after initial hydration)
   useEffect(() => {
@@ -224,97 +353,135 @@ export function App() {
     }
   }, []);
 
-  const ingestFiles = useCallback(
-    async (incomingFiles: File[]) => {
-      if (incomingFiles.length === 0) return;
-
-      const existingIds = new Set<string>([
-        ...photos.map((p) => p.id),
-        ...skippedFiles.map((s) => s.id),
-      ]);
-
-      setNotice(null);
-      setParsing({ done: 0, total: incomingFiles.length, currentName: '準備中...' });
-
-      const result = await parsePhotoBatch(
-        incomingFiles,
-        existingIds,
-        (progress) => setParsing(progress),
-        4
+  const scanHandle = useCallback(
+    async (handle: FileSystemDirectoryHandle, preserveEdits: boolean) => {
+      const generation = ++scanGenRef.current;
+      setParsing({ done: 0, total: 0, currentName: '正在掃描資料夾…' });
+      let files: File[];
+      try {
+        files = await collectFolderImageFiles(handle, (name, count) => {
+          if (generation !== scanGenRef.current) return;
+          setParsing({
+            done: 0,
+            total: 0,
+            currentName: `正在掃描資料夾… ${name}（${count}）`,
+          });
+        });
+      } catch {
+        if (generation !== scanGenRef.current) return;
+        setParsing(null);
+        setFolderNeedsGrant(true);
+        setNotice({
+          tone: 'warning',
+          message: `無法讀取資料夾「${handle.name}」，請重新授權或改選其他資料夾。`,
+        });
+        return;
+      }
+      if (generation !== scanGenRef.current) return;
+      await applyImageFiles(
+        files,
+        handle.name,
+        photos,
+        skippedFiles,
+        preserveEdits,
+        generation
       );
-
-      setParsing(null);
-
-      if (result.photos.length > 0) {
-        setPhotos((prev) => [...prev, ...result.photos]);
-        setFitBoundsNonce((n) => n + 1);
-      }
-      if (result.skipped.length > 0) {
-        setSkippedFiles((prev) => [...prev, ...result.skipped]);
-      }
-
-      const locatedAdded = result.photos.filter((p) =>
-        isValidCoord(p.lat, p.lng)
-      ).length;
-      const missingAdded = result.photos.length - locatedAdded;
-
-      const parts: string[] = [];
-      if (result.photos.length > 0) {
-        parts.push(
-          `新增 ${result.photos.length} 張照片（${locatedAdded} 張有定位、${missingAdded} 張無定位）`
-        );
-      }
-      if (result.skipped.length > 0) {
-        parts.push(`略過 ${result.skipped.length} 個不支援或無法讀取檔案`);
-      }
-      if (result.duplicateCount > 0) {
-        parts.push(`已忽略 ${result.duplicateCount} 張重複檔案`);
-      }
-      if (parts.length === 0) {
-        parts.push('沒有新檔案需要匯入');
-      }
-
-      setNotice({
-        tone: result.skipped.length > 0 || missingAdded > 0 ? 'warning' : 'info',
-        message: parts.join('・'),
-      });
     },
-    [photos, skippedFiles]
+    [applyImageFiles, photos, skippedFiles]
   );
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePickFolder = async () => {
+    if (!supportsDirectoryPicker()) {
+      folderInputRef.current?.click();
+      return;
+    }
+    let handle: FileSystemDirectoryHandle | null;
+    try {
+      handle = await pickDirectory();
+    } catch {
+      setNotice({
+        tone: 'warning',
+        message: '無法開啟資料夾選擇器，請改用 Chrome 或 Edge。',
+      });
+      return;
+    }
+    if (!handle) return;
+
+    const previous = folderHandleRef.current;
+    let sameFolder = false;
+    if (previous) {
+      try {
+        sameFolder = await previous.isSameEntry(handle);
+      } catch {
+        sameFolder = false;
+      }
+    }
+    folderHandleRef.current = handle;
+    setFolderName(handle.name);
+    setFolderNeedsGrant(false);
+    await saveDirectoryHandle(handle);
+    await scanHandle(handle, sameFolder);
+  };
+
+  const handleResumeFolder = async () => {
+    const handle = folderHandleRef.current;
+    if (!handle) {
+      await handlePickFolder();
+      return;
+    }
+    const permission = await requestDirectoryPermission(handle).catch(
+      () => 'denied' as PermissionState
+    );
+    if (permission !== 'granted') {
+      setNotice({
+        tone: 'warning',
+        message: `尚未允許讀取資料夾「${handle.name}」。`,
+      });
+      return;
+    }
+    setFolderNeedsGrant(false);
+    await scanHandle(handle, true);
+  };
+
+  const handleRescanFolder = async () => {
+    const handle = folderHandleRef.current;
+    if (!handle) {
+      await handlePickFolder();
+      return;
+    }
+    const permission = await queryDirectoryPermission(handle).catch(
+      () => 'prompt' as PermissionState
+    );
+    if (permission !== 'granted') {
+      setFolderNeedsGrant(true);
+      await handleResumeFolder();
+      return;
+    }
+    await scanHandle(handle, true);
+  };
+
+  const handleFallbackFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    void ingestFiles(files);
-  };
-
-  // Drag & Drop handlers on the app shell
-  const handleDragEnter = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current += 1;
-    if (e.dataTransfer.types.includes('Files')) {
-      setIsDragging(true);
-    }
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
-    if (dragCounterRef.current === 0) {
-      setIsDragging(false);
-    }
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-  };
-
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current = 0;
-    setIsDragging(false);
-    const files = await extractDroppedFiles(e.dataTransfer);
-    await ingestFiles(files);
+    if (files.length === 0) return;
+    const rootName =
+      (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split(
+        '/'
+      )[0] || '所選資料夾';
+    folderHandleRef.current = null;
+    setFolderName(rootName);
+    setFolderNeedsGrant(false);
+    void clearDirectoryHandle();
+    void applyImageFiles(files, rootName, photos, skippedFiles, false).then(() => {
+      setNotice((current) =>
+        current
+          ? {
+              ...current,
+              message: `${current.message}・此瀏覽器無法記住資料夾，下次開啟需要再選一次`,
+            }
+          : current
+      );
+    });
   };
 
   const handleLoadDemo = () => {
@@ -463,12 +630,17 @@ export function App() {
   };
 
   const handleClearAll = () => {
+    scanGenRef.current += 1;
+    folderHandleRef.current = null;
     setPhotos([]);
     setSkippedFiles([]);
     setPreferredCoverIds([]);
     setActivePhotoId(null);
     setPickingPhotoId(null);
     setNotice(null);
+    setFolderName(null);
+    setFolderNeedsGrant(false);
+    setParsing(null);
     setKeyword('');
     setDateFrom('');
     setDateTo('');
@@ -487,40 +659,15 @@ export function App() {
   );
 
   return (
-    <div
-      className="pm-shell"
-      onDragEnter={handleDragEnter}
-      onDragLeave={handleDragLeave}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-    >
-      {/* Hidden file & folder inputs */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*,.heic,.heif,.jpg,.jpeg,.png,.webp,.tif,.tiff"
-        multiple
-        hidden
-        onChange={handleFileChange}
-      />
+    <div className="pm-shell">
+      {/* Fallback folder input for browsers without the File System Access API */}
       <input
         ref={folderInputRef}
         type="file"
         multiple
         hidden
-        onChange={handleFileChange}
+        onChange={handleFallbackFolderChange}
       />
-
-      {/* Full-window drag overlay */}
-      {isDragging && (
-        <div className="pm-drop-overlay">
-          <div className="pm-drop-box">
-            <Upload size={36} />
-            <h2>放開以匯入照片或資料夾</h2>
-            <p>所有解析皆於瀏覽器本機完成，絕不上傳至外部伺服器</p>
-          </div>
-        </div>
-      )}
 
       {/* Left Sidebar */}
       <aside className="pm-sidebar">
@@ -539,37 +686,68 @@ export function App() {
           </span>
         </header>
 
-        {/* Upload actions */}
-        <div className="pm-upload-bar">
-          <button
-            type="button"
-            className="pm-btn-primary"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={Boolean(parsing)}
-          >
-            <ImagePlus size={15} />
-            <span>選擇照片</span>
-          </button>
-          <button
-            type="button"
-            className="pm-btn-secondary"
-            onClick={() => folderInputRef.current?.click()}
-            disabled={Boolean(parsing)}
-          >
-            <FolderOpen size={15} />
-            <span>選擇資料夾</span>
-          </button>
-          {photos.length === 0 && (
-            <button
-              type="button"
-              className="pm-btn-demo"
-              onClick={handleLoadDemo}
-              title="載入台北一日行程範例資料"
-            >
-              <Sparkles size={14} />
-              <span>範例</span>
-            </button>
+        {/* Fixed folder */}
+        <div className="pm-upload-bar pm-folder-bar">
+          {folderName && (
+            <div className="pm-folder-current" title={folderName}>
+              <FolderOpen size={14} />
+              <span className="pm-folder-name">{folderName}</span>
+            </div>
           )}
+          <div className="pm-folder-actions">
+            {folderNeedsGrant ? (
+              <button
+                type="button"
+                className="pm-btn-primary"
+                onClick={() => void handleResumeFolder()}
+                disabled={Boolean(parsing)}
+              >
+                <FolderOpen size={15} />
+                <span>繼續使用此資料夾</span>
+              </button>
+            ) : folderName ? (
+              <button
+                type="button"
+                className="pm-btn-primary"
+                onClick={() => void handleRescanFolder()}
+                disabled={Boolean(parsing)}
+              >
+                <RefreshCw size={15} />
+                <span>重新掃描</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="pm-btn-primary"
+                onClick={() => void handlePickFolder()}
+                disabled={Boolean(parsing)}
+              >
+                <FolderOpen size={15} />
+                <span>選擇資料夾</span>
+              </button>
+            )}
+            {folderName && (
+              <button
+                type="button"
+                className="pm-btn-secondary"
+                onClick={() => void handlePickFolder()}
+                disabled={Boolean(parsing)}
+              >
+                <span>更換資料夾</span>
+              </button>
+            )}
+            {photos.length === 0 && !folderName && (
+              <button
+                type="button"
+                className="pm-btn-demo"
+                onClick={handleLoadDemo}
+                title="載入台北一日行程範例資料"
+              >
+                <Sparkles size={14} />
+                <span>範例</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Parsing progress */}
@@ -580,14 +758,19 @@ export function App() {
                 <Loader2 size={13} className="pm-spin" /> 正在解析 EXIF 與縮圖…
               </span>
               <strong>
-                {parsing.done} / {parsing.total}
+                {parsing.total > 0
+                  ? `${parsing.done} / ${parsing.total}`
+                  : '掃描中'}
               </strong>
             </div>
             <div className="pm-progress-track">
               <div
                 className="pm-progress-fill"
                 style={{
-                  width: `${Math.round((parsing.done / Math.max(1, parsing.total)) * 100)}%`,
+                  width:
+                    parsing.total > 0
+                      ? `${Math.round((parsing.done / parsing.total) * 100)}%`
+                      : '35%',
                 }}
               />
             </div>
@@ -665,13 +848,21 @@ export function App() {
           {photos.length === 0 && skippedFiles.length === 0 ? (
             <div className="pm-empty">
               <div className="pm-empty-icon">
-                <Upload size={26} />
+                <FolderOpen size={26} />
               </div>
-              <h3>匯入照片以建立地圖路線</h3>
+              <h3>選擇一個照片資料夾</h3>
               <p>
-                支援多選照片、整個資料夾，或直接拖曳檔案至此視窗。將自動讀取 EXIF
-                座標與拍攝時間，依序串連成路線。
+                指定固定資料夾後，會讀取其中的照片（含子資料夾），並在下次開啟時繼續使用同一個資料夾。
               </p>
+              <button
+                type="button"
+                className="pm-btn-primary pm-empty-pick"
+                onClick={() => void handlePickFolder()}
+                disabled={Boolean(parsing)}
+              >
+                <FolderOpen size={15} />
+                選擇資料夾
+              </button>
               <button
                 type="button"
                 className="pm-btn-demo-lg"

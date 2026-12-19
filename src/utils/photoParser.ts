@@ -31,15 +31,40 @@ function getExtension(filename: string): string {
   return filename.slice(dot).toLowerCase();
 }
 
+const relativePathOverrides = new WeakMap<File, string>();
+
+/** Remembers a folder-relative path when the browser will not let us set webkitRelativePath. */
+export function assignRelativePath(file: File, relativePath: string): void {
+  relativePathOverrides.set(file, relativePath);
+  try {
+    Object.defineProperty(file, 'webkitRelativePath', {
+      value: relativePath,
+      configurable: true,
+    });
+  } catch {
+    // WeakMap above is the source of truth in that case.
+  }
+}
+
+export function fileRelativePath(file: File): string {
+  return (
+    relativePathOverrides.get(file) ||
+    (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+    file.name
+  );
+}
+
 export function buildFileId(file: File): string {
-  const rel =
-    (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+  const rel = fileRelativePath(file);
   return `${rel || file.name}::${file.size}::${file.lastModified}`;
 }
 
+export function isSupportedImageName(filename: string): boolean {
+  return SUPPORTED_EXTENSIONS.has(getExtension(filename));
+}
+
 function isSupportedImageFile(file: File): boolean {
-  const ext = getExtension(file.name);
-  if (SUPPORTED_EXTENSIONS.has(ext)) return true;
+  if (isSupportedImageName(file.name)) return true;
   if (file.type && file.type.startsWith('image/')) return true;
   return false;
 }
@@ -237,9 +262,7 @@ async function parseSingleFile(
   file: File
 ): Promise<{ photo?: PhotoRecord; skipped?: SkippedFile }> {
   const id = buildFileId(file);
-  const relativePath =
-    (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
-    file.name;
+  const relativePath = fileRelativePath(file);
 
   if (!isSupportedImageFile(file)) {
     return {
