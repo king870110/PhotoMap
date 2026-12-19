@@ -58,7 +58,7 @@ const DEFAULT_CENTER: [number, number] = [25.035, 121.545]
 const DEFAULT_ZOOM = 13
 const CLUSTER_RADIUS_PX = 72
 const UNCLUSTER_ZOOM = 18 // At zoom 18+, show all points individually (and fan out exact overlaps)
-const SPEED_OPTIONS = [0.5, 1, 2, 4]
+const SPEED_OPTIONS = [0.5, 1, 2, 4, 8, 16, 32, 64]
 
 function computeLegDurationsSec(photos: OrderedPhoto[]): number[] {
 	const durations: number[] = []
