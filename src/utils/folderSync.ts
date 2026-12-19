@@ -172,7 +172,14 @@ export async function syncMountedFolder(
 		}
 	}
 
-	const toFetch = remoteFiles.filter((f) => !existingAllIds.has(f.id))
+	const existingPhotoById = new Map(
+		existingPhotos.map((photo) => [photo.id, photo]),
+	)
+	const toFetch = remoteFiles.filter((file) => {
+		if (!existingAllIds.has(file.id)) return true
+		const existing = existingPhotoById.get(file.id)
+		return Boolean(existing && !existing.thumbnail)
+	})
 	if (toFetch.length === 0) {
 		return {
 			available: true,

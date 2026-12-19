@@ -80,6 +80,7 @@ export function App() {
 	const [notice, setNotice] = useState<NoticeState | null>(null)
 	const [folderName, setFolderName] = useState<string | null>(null)
 	const [folderNeedsGrant, setFolderNeedsGrant] = useState(false)
+	const [previewPhotoId, setPreviewPhotoId] = useState<string | null>(null)
 	const [listLimit, setListLimit] = useState(100)
 	const [mountedFolderAvailable, setMountedFolderAvailable] = useState(false)
 
@@ -732,9 +733,44 @@ export function App() {
 		() => photos.filter((p) => !isValidCoord(p.lat, p.lng)).length,
 		[photos],
 	)
+	const previewPhoto = useMemo(
+		() => photos.find((photo) => photo.id === previewPhotoId) ?? null,
+		[photos, previewPhotoId],
+	)
+
+	useEffect(() => {
+		if (!previewPhotoId) return
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setPreviewPhotoId(null)
+		}
+		window.addEventListener("keydown", handleKeyDown)
+		return () => window.removeEventListener("keydown", handleKeyDown)
+	}, [previewPhotoId])
 
 	return (
 		<div className="pm-shell">
+			{previewPhoto?.thumbnail && (
+				<div
+					className="pm-photo-preview"
+					role="dialog"
+					aria-modal="true"
+					onClick={() => setPreviewPhotoId(null)}
+				>
+					<button
+						type="button"
+						className="pm-photo-preview-close"
+						onClick={() => setPreviewPhotoId(null)}
+						aria-label="關閉放大照片"
+					>
+						<X size={20} />
+					</button>
+					<img
+						src={previewPhoto.thumbnail}
+						alt={previewPhoto.name}
+						onClick={(event) => event.stopPropagation()}
+					/>
+				</div>
+			)}
 			{/* Fallback folder input for browsers without the File System Access API */}
 			<input
 				ref={folderInputRef}
@@ -1017,6 +1053,7 @@ export function App() {
 											onSetManualCoord={handleSetManualCoord}
 											onClearManualCoord={handleClearManualCoord}
 											onRemove={handleRemovePhoto}
+											onOpenPreview={setPreviewPhotoId}
 										/>
 									))
 							)}
@@ -1057,6 +1094,7 @@ export function App() {
 					onCancelPick={() => setPickingPhotoId(null)}
 					focusRequest={focusRequest}
 					fitBoundsNonce={fitBoundsNonce}
+					onOpenPreview={setPreviewPhotoId}
 				/>
 			</main>
 		</div>

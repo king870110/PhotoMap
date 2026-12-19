@@ -52,6 +52,7 @@ interface PhotoMapProps {
 	onCancelPick: () => void
 	focusRequest: { id: string; nonce: number } | null
 	fitBoundsNonce: number
+	onOpenPreview: (id: string) => void
 }
 
 const DEFAULT_CENTER: [number, number] = [25.035, 121.545]
@@ -311,7 +312,7 @@ function buildPopupHtml(photo: OrderedPhoto, total: number): string {
 		? `<div class="pm-pop-row"><span>裝置</span><strong>${escapeHtml(photo.cameraModel)}</strong></div>`
 		: ""
 	const thumbBlock = photo.thumbnail
-		? `<img class="pm-pop-img" src="${escapeHtml(photo.thumbnail)}" alt="${escapeHtml(photo.name)}" />`
+		? `<img class="pm-pop-img" src="${escapeHtml(photo.thumbnail)}" alt="${escapeHtml(photo.name)}" data-preview-photo="${escapeHtml(photo.id)}" />`
 		: `<div class="pm-pop-img pm-pop-noimg">瀏覽器無法預覽此格式縮圖</div>`
 
 	return `
@@ -416,6 +417,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	onCancelPick,
 	focusRequest,
 	fitBoundsNonce,
+	onOpenPreview,
 }) => {
 	const containerRef = useRef<HTMLDivElement | null>(null)
 	const mapRef = useRef<L.Map | null>(null)
@@ -540,6 +542,13 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 		const onContainerClick = (evt: MouseEvent) => {
 			const target = evt.target as HTMLElement | null
 			if (!target) return
+
+			const previewEl = target.closest<HTMLElement>("[data-preview-photo]")
+			if (previewEl) {
+				const photoId = previewEl.getAttribute("data-preview-photo")
+				if (photoId) onOpenPreview(photoId)
+				return
+			}
 
 			const copyBtn = target.closest<HTMLButtonElement>("[data-copy-coord]")
 			if (copyBtn) {
