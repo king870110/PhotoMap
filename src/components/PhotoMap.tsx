@@ -928,12 +928,9 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 		const map = mapRef.current
 		if (!map || route.orderedPhotos.length === 0) return
 
-		const shouldAutoFit =
-			fitSignature !== lastFitSignatureRef.current &&
-			lastFitSignatureRef.current === ""
 		const forceFit = fitBoundsNonce > lastFitNonceRef.current
 
-		if (shouldAutoFit || forceFit) {
+		if (forceFit) {
 			const bounds = L.latLngBounds(
 				route.orderedPhotos.map((p) => [p.lat, p.lng] as [number, number]),
 			)

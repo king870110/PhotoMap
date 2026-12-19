@@ -228,9 +228,6 @@ export function App() {
 				)
 			})
 
-			if (mergedNew.length > 0 || kept.length !== previous.length) {
-				setFitBoundsNonce((n) => n + 1)
-			}
 			setParsing(null)
 
 			const folderPhotos = nextPhotos.filter((photo) => !isDemoPhoto(photo))
@@ -304,9 +301,6 @@ export function App() {
 
 			setPhotos(nextPhotos)
 			setSkippedFiles([...keptSkipped, ...result.newSkipped])
-			if (nextPhotos.length > 0 || result.removedIds.length > 0) {
-				setFitBoundsNonce((nonce) => nonce + 1)
-			}
 
 			const located = nextPhotos.filter((photo) =>
 				isValidCoord(photo.lat, photo.lng),
@@ -346,7 +340,6 @@ export function App() {
 			if (saved) {
 				if (baselinePhotos.length > 0) {
 					setPhotos(baselinePhotos)
-					setFitBoundsNonce((n) => n + 1)
 				}
 				if (baselineSkipped.length > 0) {
 					setSkippedFiles(baselineSkipped)
