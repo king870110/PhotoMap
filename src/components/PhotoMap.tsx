@@ -58,6 +58,7 @@ const DEFAULT_CENTER: [number, number] = [25.035, 121.545]
 const DEFAULT_ZOOM = 13
 const CLUSTER_RADIUS_PX = 72
 const UNCLUSTER_ZOOM = 18 // At zoom 18+, show all points individually (and fan out exact overlaps)
+const MAX_VISIBLE_MARKERS = 100
 const SPEED_OPTIONS = [0.5, 1, 2, 4, 8, 16, 32, 64]
 
 function computeLegDurationsSec(photos: OrderedPhoto[]): number[] {
@@ -454,6 +455,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	const [isPlaying, setIsPlaying] = useState(false)
 	const [playProgress, setPlayProgress] = useState(0)
 	const [playSpeed, setPlaySpeed] = useState(1)
+	const [viewportNonce, setViewportNonce] = useState(0)
 
 	const legDurations = useMemo(
 		() => computeLegDurationsSec(route.orderedPhotos),
@@ -518,6 +520,10 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 
 		map.on("zoomend", () => {
 			setCurrentZoom(map.getZoom())
+			setViewportNonce((nonce) => nonce + 1)
+		})
+		map.on("moveend", () => {
+			setViewportNonce((nonce) => nonce + 1)
 		})
 
 		map.on("click", (e: L.LeafletMouseEvent) => {
@@ -741,7 +747,24 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 		if (total === 0) return
 
 		if (visualData) {
-			visualData.visualClusters.forEach((cluster) => {
+			const visibleBounds = map.getBounds()
+			const clustersInView = visualData.visualClusters.filter((cluster) =>
+				visibleBounds.contains(L.latLng(cluster.lat, cluster.lng)),
+			)
+			const activeCluster = activePhotoId
+				? clustersInView.find((cluster) =>
+						cluster.items.some((item) => item.id === activePhotoId),
+					)
+				: undefined
+			const orderedClusters = activeCluster
+				? [
+						activeCluster,
+						...clustersInView.filter((cluster) => cluster !== activeCluster),
+					]
+				: clustersInView
+			const limitedClusters = orderedClusters.slice(0, MAX_VISIBLE_MARKERS)
+
+			limitedClusters.forEach((cluster) => {
 				visualClustersByIdRef.current.set(cluster.visualId, cluster)
 
 				if (cluster.items.length === 1) {
@@ -808,6 +831,8 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 
 		// Fully expanded mode (clustering disabled OR zoom >= UNCLUSTER_ZOOM)
 		const ringRadiusPx = markerMode === "thumbnail" ? 36 : 26
+		const visibleBounds = map.getBounds()
+		let visibleMarkerCount = 0
 
 		route.clusters.forEach((cluster) => {
 			const count = cluster.items.length
@@ -826,6 +851,10 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 			}
 
 			cluster.items.forEach((photo, idx) => {
+				if (visibleMarkerCount >= MAX_VISIBLE_MARKERS) return
+				if (!visibleBounds.contains(L.latLng(photo.lat, photo.lng))) return
+
+				visibleMarkerCount += 1
 				let displayLatLng = L.latLng(photo.lat, photo.lng)
 
 				if (count > 1) {
@@ -890,7 +919,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 				pendingFocusPhotoRef.current = null
 			}
 		}
-	}, [route, visualData, markerMode, activePhotoId, currentZoom])
+	}, [route, visualData, markerMode, activePhotoId, currentZoom, viewportNonce])
 
 	// Fit bounds automatically on initial import or explicit fit trigger
 	const fitSignature = useMemo(
