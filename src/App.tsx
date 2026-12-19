@@ -78,6 +78,7 @@ export function App() {
 	const [folderName, setFolderName] = useState<string | null>(null)
 	const [folderNeedsGrant, setFolderNeedsGrant] = useState(false)
 	const [previewPhotoId, setPreviewPhotoId] = useState<string | null>(null)
+	const [previewClusterIds, setPreviewClusterIds] = useState<string[] | null>(null)
 	const [listLimit, setListLimit] = useState(100)
 	const [mountedFolderAvailable, setMountedFolderAvailable] = useState(false)
 
@@ -766,45 +767,60 @@ export function App() {
 		() => photos.find((photo) => photo.id === previewPhotoId) ?? null,
 		[photos, previewPhotoId],
 	)
+	const handleOpenPreview = useCallback(
+		(id: string, clusterPhotoIds?: string[]) => {
+			setPreviewPhotoId(id)
+			setPreviewClusterIds(
+				clusterPhotoIds && clusterPhotoIds.length > 1
+					? clusterPhotoIds
+					: null,
+			)
+		},
+		[],
+	)
 	const [previewUrl, setPreviewUrl] = useState<string | null>(null)
 	const [previewScale, setPreviewScale] = useState(1)
 	const navigatePreview = useCallback(
 		(delta: -1 | 1) => {
 			if (!previewPhotoId) return
-			const routeCluster = route.clusters.find((item) =>
-				item.items.some((photo) => photo.id === previewPhotoId),
-			)
-			if (!routeCluster || routeCluster.items.length < 2) return
+			let clusterIds = previewClusterIds
+			if (!clusterIds) {
+				const routeCluster = route.clusters.find((item) =>
+					item.items.some((photo) => photo.id === previewPhotoId),
+				)
+				clusterIds = routeCluster?.items.map((photo) => photo.id) ?? null
+			}
+			if (!clusterIds || clusterIds.length < 2) return
 
-			const cluster = routeCluster
-			const index = cluster.items.findIndex(
-				(photo) => photo.id === previewPhotoId,
-			)
+			const index = clusterIds.indexOf(previewPhotoId)
 			if (index < 0) return
 			const nextIndex =
-				(index + delta + cluster.items.length) % cluster.items.length
-			const nextPhoto = cluster.items[nextIndex]
+				(index + delta + clusterIds.length) % clusterIds.length
+			const nextPhotoId = clusterIds[nextIndex]
+			const nextPhoto = photos.find((photo) => photo.id === nextPhotoId)
+			if (!nextPhoto) return
 
-			setPreviewPhotoId(nextPhoto.id)
-			setActivePhotoId(nextPhoto.id)
+			setPreviewPhotoId(nextPhotoId)
+			setActivePhotoId(nextPhotoId)
 			setPreferredCoverIds((prev) => [
-				...prev.filter((id) => id !== nextPhoto.id),
-				nextPhoto.id,
+				...prev.filter((id) => id !== nextPhotoId),
+				nextPhotoId,
 			])
 
 			window.dispatchEvent(
 				new CustomEvent("photomap-preview-navigation", {
-					detail: { photoId: nextPhoto.id },
+					detail: { photoId: nextPhotoId },
 				}),
 			)
 		},
-		[previewPhotoId, route.clusters],
+		[photos, previewClusterIds, previewPhotoId, route.clusters],
 	)
 
 	useEffect(() => {
 		if (!previewPhoto) {
 			setPreviewUrl(null)
 			setPreviewScale(1)
+			setPreviewClusterIds(null)
 			return
 		}
 
@@ -859,6 +875,7 @@ export function App() {
 		const handleKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				setPreviewPhotoId(null)
+				setPreviewClusterIds(null)
 				return
 			}
 			if (event.key === "ArrowLeft") {
@@ -892,7 +909,10 @@ export function App() {
 							navigatePreview(event.key === "ArrowLeft" ? -1 : 1)
 						}
 					}}
-					onClick={() => setPreviewPhotoId(null)}
+					onClick={() => {
+						setPreviewPhotoId(null)
+						setPreviewClusterIds(null)
+					}}
 				>
 					<div
 						className="pm-photo-preview-toolbar"
@@ -941,7 +961,10 @@ export function App() {
 					<button
 						type="button"
 						className="pm-photo-preview-close"
-						onClick={() => setPreviewPhotoId(null)}
+						onClick={() => {
+							setPreviewPhotoId(null)
+							setPreviewClusterIds(null)
+						}}
 						aria-label="關閉放大照片"
 					>
 						<X size={20} />
@@ -1257,7 +1280,7 @@ export function App() {
 											onSetManualCoord={handleSetManualCoord}
 											onClearManualCoord={handleClearManualCoord}
 											onRemove={handleRemovePhoto}
-											onOpenPreview={setPreviewPhotoId}
+											onOpenPreview={handleOpenPreview}
 										/>
 									))
 							)}
@@ -1294,7 +1317,7 @@ export function App() {
 					onCancelPick={() => setPickingPhotoId(null)}
 					focusRequest={focusRequest}
 					fitBoundsNonce={fitBoundsNonce}
-					onOpenPreview={setPreviewPhotoId}
+					onOpenPreview={handleOpenPreview}
 				/>
 			</main>
 		</div>

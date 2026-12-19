@@ -45,7 +45,7 @@ interface PhotoMapProps {
 	onCancelPick: () => void
 	focusRequest: { id: string; nonce: number } | null
 	fitBoundsNonce: number
-	onOpenPreview: (id: string) => void
+	onOpenPreview: (id: string, clusterPhotoIds?: string[]) => void
 }
 
 const DEFAULT_CENTER: [number, number] = [25.035, 121.545]
@@ -407,7 +407,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	const onSelectRef = useRef(onSelectPhoto)
 	const onSetCoverRef = useRef(onSetClusterCover)
 	const orderedPhotosRef = useRef<OrderedPhoto[]>([])
-	const lastFitSignatureRef = useRef<string>("")
 	const lastFitNonceRef = useRef<number>(0)
 
 	const [mapStyle, setMapStyle] = useState<MapStyleId>("osm")
@@ -559,7 +558,15 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 			const previewEl = target.closest<HTMLElement>("[data-preview-photo]")
 			if (previewEl) {
 				const photoId = previewEl.getAttribute("data-preview-photo")
-				if (photoId) onOpenPreview(photoId)
+				if (photoId) {
+					const cluster = Array.from(
+						visualClustersByIdRef.current.values(),
+					).find((item) => item.items.some((photo) => photo.id === photoId))
+					onOpenPreview(
+						photoId,
+						cluster?.items.map((photo) => photo.id),
+					)
+				}
 				return
 			}
 
@@ -967,15 +974,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 		}
 	}, [route, visualData, markerMode, activePhotoId, currentZoom, viewportNonce])
 
-	// Fit bounds automatically on initial import or explicit fit trigger
-	const fitSignature = useMemo(
-		() =>
-			route.orderedPhotos
-				.map((p) => `${p.id}:${p.lat.toFixed(5)},${p.lng.toFixed(5)}`)
-				.join("|"),
-		[route.orderedPhotos],
-	)
-
+	// Only fit bounds when the user explicitly requests it.
 	useEffect(() => {
 		const map = mapRef.current
 		if (!map || route.orderedPhotos.length === 0) return
@@ -992,8 +991,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 			})
 			lastFitNonceRef.current = fitBoundsNonce
 		}
-		lastFitSignatureRef.current = fitSignature
-	}, [fitSignature, fitBoundsNonce, route.orderedPhotos])
+	}, [fitBoundsNonce, route.orderedPhotos])
 
 	// Focus & open popup when a photo is clicked in the sidebar
 	useEffect(() => {
