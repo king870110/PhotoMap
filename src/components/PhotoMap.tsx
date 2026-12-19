@@ -28,8 +28,10 @@ import {
   formatDateTime,
   formatDistance,
   formatDuration,
+  haversineMeters,
   type ComputedRoute,
 } from '../utils/geo';
+import { RoutePlayer } from './RoutePlayer';
 
 interface PhotoMapProps {
   route: ComputedRoute;
@@ -56,6 +58,51 @@ const DEFAULT_CENTER: [number, number] = [25.035, 121.545];
 const DEFAULT_ZOOM = 13;
 const CLUSTER_RADIUS_PX = 72;
 const UNCLUSTER_ZOOM = 18; // At zoom 18+, show all points individually (and fan out exact overlaps)
+const SPEED_OPTIONS = [0.5, 1, 2, 4];
+
+function computeLegDurationsSec(photos: OrderedPhoto[]): number[] {
+  const durations: number[] = [];
+  for (let i = 0; i < photos.length - 1; i++) {
+    const a = photos[i];
+    const b = photos[i + 1];
+    const dist = haversineMeters(a.lat, a.lng, b.lat, b.lng);
+    if (dist < 15) {
+      // Same spot: brief pause so the photo transition is still visible
+      durations.push(0.7);
+      continue;
+    }
+    if (
+      a.takenAt !== null &&
+      b.takenAt !== null &&
+      b.takenAt > a.takenAt
+    ) {
+      const minutes = (b.takenAt - a.takenAt) / 60_000;
+      const weighted = Math.sqrt(minutes) * 0.18;
+      durations.push(Math.max(0.85, Math.min(2.6, weighted)));
+    } else {
+      durations.push(1.1);
+    }
+  }
+  return durations;
+}
+
+function buildTravelerIcon(photo: OrderedPhoto): L.DivIcon {
+  const inner = photo.thumbnail
+    ? `<img src="${escapeHtml(photo.thumbnail)}" alt="" />`
+    : `<span>${photo.order}</span>`;
+  return L.divIcon({
+    className: 'pm-traveler-wrapper',
+    html: `
+      <div class="pm-traveler">
+        <div class="pm-traveler-pulse"></div>
+        <div class="pm-traveler-core">${inner}</div>
+        <span class="pm-traveler-badge">#${photo.order}</span>
+      </div>
+    `,
+    iconSize: [44, 44],
+    iconAnchor: [22, 22],
+  });
+}
 
 // Inline SVG grid tile data URI so the map remains usable completely offline
 const OFFLINE_GRID_TILE = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(
@@ -370,6 +417,16 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const tetherLayerRef = useRef<L.LayerGroup | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
+  const animLayerRef = useRef<L.LayerGroup | null>(null);
+  const animHaloRef = useRef<L.Polyline | null>(null);
+  const animTrailRef = useRef<L.Polyline | null>(null);
+  const animTravelerRef = useRef<L.Marker | null>(null);
+  const animLastStopIdxRef = useRef<number>(-1);
+  const animProgressRef = useRef<number>(0);
+  const animRafRef = useRef<number | null>(null);
+  const animLastFrameRef = useRef<number | null>(null);
+  const animLastUiSyncRef = useRef<number>(0);
+
   const markersByIdRef = useRef<Map<string, L.Marker>>(new Map());
   const clusterMarkersByIdRef = useRef<Map<string, L.Marker>>(new Map());
   const visualClustersByIdRef = useRef<Map<string, VisualCluster>>(new Map());
@@ -388,6 +445,19 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [coverMenuOpen, setCoverMenuOpen] = useState(false);
   const [currentZoom, setCurrentZoom] = useState(DEFAULT_ZOOM);
+  const [playerOpen, setPlayerOpen] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playProgress, setPlayProgress] = useState(0);
+  const [playSpeed, setPlaySpeed] = useState(1);
+
+  const legDurations = useMemo(
+    () => computeLegDurationsSec(route.orderedPhotos),
+    [route.orderedPhotos]
+  );
+  const legDurationsRef = useRef(legDurations);
+  legDurationsRef.current = legDurations;
+  const playSpeedRef = useRef(playSpeed);
+  playSpeedRef.current = playSpeed;
 
   pickingPhotoRef.current = pickingPhoto;
   onPickRef.current = onPickCoordinate;
@@ -430,12 +500,14 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 
     const tiles = createTileLayer('osm').addTo(map);
     const routeLayer = L.layerGroup().addTo(map);
+    const animLayer = L.layerGroup().addTo(map);
     const tetherLayer = L.layerGroup().addTo(map);
     const markerLayer = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     tileLayerRef.current = tiles;
     routeLayerRef.current = routeLayer;
+    animLayerRef.current = animLayer;
     tetherLayerRef.current = tetherLayer;
     markerLayerRef.current = markerLayer;
 
@@ -576,7 +648,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
     if (!map || !routeLayer) return;
 
     routeLayer.clearLayers();
-    if (!showRoute) return;
+    if (!showRoute || playerOpen) return;
 
     const segmentsToDraw = visualData
       ? visualData.visualSegments.map((s) => ({
@@ -641,7 +713,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
         }).addTo(routeLayer);
       }
     });
-  }, [route, visualData, showRoute, currentZoom]);
+  }, [route, visualData, showRoute, playerOpen, currentZoom]);
 
   // Render markers: either zoom-clustered cover badges OR expanded individual/fanned markers
   useEffect(() => {
@@ -875,6 +947,221 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
       ? formatDuration(route.stats.endTime - route.stats.startTime)
       : null;
 
+  // Reset player if route drops below 2 stops
+  useEffect(() => {
+    if (route.orderedPhotos.length < 2) {
+      setIsPlaying(false);
+      setPlayerOpen(false);
+      setPlayProgress(0);
+      animProgressRef.current = 0;
+    } else if (animProgressRef.current > route.orderedPhotos.length - 1) {
+      setIsPlaying(false);
+      setPlayProgress(0);
+      animProgressRef.current = 0;
+    }
+  }, [route.orderedPhotos.length]);
+
+  // Helper that paints the animated trail & moving marker directly onto Leaflet at 60fps
+  const renderAnimationAt = (value: number, panIfOutside: boolean) => {
+    const map = mapRef.current;
+    const photos = orderedPhotosRef.current;
+    if (!map || photos.length < 2) return;
+
+    const maxVal = photos.length - 1;
+    const clamped = Math.max(0, Math.min(maxVal, value));
+    const legIdx = Math.min(maxVal - 1, Math.floor(clamped));
+    const frac = clamped - legIdx;
+    const from = photos[legIdx];
+    const to = photos[legIdx + 1];
+    const currLat = from.lat + (to.lat - from.lat) * frac;
+    const currLng = from.lng + (to.lng - from.lng) * frac;
+
+    const trailCoords: [number, number][] = [];
+    for (let i = 0; i <= legIdx; i++) {
+      trailCoords.push([photos[i].lat, photos[i].lng]);
+    }
+    trailCoords.push([currLat, currLng]);
+
+    animHaloRef.current?.setLatLngs(trailCoords);
+    animTrailRef.current?.setLatLngs(trailCoords);
+
+    const traveler = animTravelerRef.current;
+    if (traveler) {
+      traveler.setLatLng([currLat, currLng]);
+      const stopIdx = Math.min(maxVal, Math.floor(clamped + 0.0001));
+      if (stopIdx !== animLastStopIdxRef.current) {
+        animLastStopIdxRef.current = stopIdx;
+        traveler.setIcon(buildTravelerIcon(photos[stopIdx]));
+        onSelectRef.current(photos[stopIdx].id);
+      }
+    }
+
+    if (panIfOutside && !map.getBounds().pad(-0.18).contains([currLat, currLng])) {
+      map.panTo([currLat, currLng], { animate: true, duration: 0.35 });
+    }
+  };
+
+  // Initialize / teardown animation overlay layers when playerOpen toggles
+  useEffect(() => {
+    const animLayer = animLayerRef.current;
+    const photos = route.orderedPhotos;
+    if (!animLayer) return;
+
+    animLayer.clearLayers();
+    animHaloRef.current = null;
+    animTrailRef.current = null;
+    animTravelerRef.current = null;
+    animLastStopIdxRef.current = -1;
+
+    if (!playerOpen || photos.length < 2) return;
+
+    // Soft full-route guide line in background
+    L.polyline(
+      photos.map((p) => [p.lat, p.lng] as [number, number]),
+      {
+        color: '#64748b',
+        weight: 3,
+        opacity: 0.35,
+        dashArray: '6 8',
+        interactive: false,
+      }
+    ).addTo(animLayer);
+
+    animHaloRef.current = L.polyline([], {
+      color: '#ffffff',
+      weight: 8,
+      opacity: 0.9,
+      lineCap: 'round',
+      lineJoin: 'round',
+      interactive: false,
+    }).addTo(animLayer);
+
+    animTrailRef.current = L.polyline([], {
+      color: '#0d9488',
+      weight: 4.5,
+      opacity: 1,
+      lineCap: 'round',
+      lineJoin: 'round',
+      interactive: false,
+    }).addTo(animLayer);
+
+    animTravelerRef.current = L.marker([photos[0].lat, photos[0].lng], {
+      icon: buildTravelerIcon(photos[0]),
+      zIndexOffset: 2000,
+      interactive: false,
+    }).addTo(animLayer);
+
+    renderAnimationAt(animProgressRef.current, false);
+  }, [playerOpen, route.orderedPhotos]);
+
+  // Smooth requestAnimationFrame loop driving chronological playback
+  useEffect(() => {
+    if (!playerOpen || !isPlaying || route.orderedPhotos.length < 2) {
+      if (animRafRef.current !== null) {
+        cancelAnimationFrame(animRafRef.current);
+        animRafRef.current = null;
+      }
+      animLastFrameRef.current = null;
+      return;
+    }
+
+    const maxVal = route.orderedPhotos.length - 1;
+    const step = (now: number) => {
+      if (animLastFrameRef.current === null) {
+        animLastFrameRef.current = now;
+      }
+      const dtSec = Math.min(0.1, (now - animLastFrameRef.current) / 1000);
+      animLastFrameRef.current = now;
+
+      let curr = animProgressRef.current;
+      if (curr >= maxVal) {
+        animProgressRef.current = maxVal;
+        setPlayProgress(maxVal);
+        setIsPlaying(false);
+        return;
+      }
+
+      const legIdx = Math.min(maxVal - 1, Math.floor(curr));
+      const legSec = legDurationsRef.current[legIdx] ?? 1.1;
+      curr = Math.min(maxVal, curr + (dtSec * playSpeedRef.current) / legSec);
+      animProgressRef.current = curr;
+
+      renderAnimationAt(curr, true);
+
+      if (now - animLastUiSyncRef.current >= 45 || curr >= maxVal) {
+        animLastUiSyncRef.current = now;
+        setPlayProgress(curr);
+      }
+
+      if (curr >= maxVal) {
+        setIsPlaying(false);
+        return;
+      }
+
+      animRafRef.current = requestAnimationFrame(step);
+    };
+
+    animRafRef.current = requestAnimationFrame(step);
+    return () => {
+      if (animRafRef.current !== null) {
+        cancelAnimationFrame(animRafRef.current);
+        animRafRef.current = null;
+      }
+      animLastFrameRef.current = null;
+    };
+  }, [playerOpen, isPlaying, route.orderedPhotos.length]);
+
+  const handleOpenPlayer = () => {
+    const map = mapRef.current;
+    if (map && route.orderedPhotos.length >= 2) {
+      const bounds = L.latLngBounds(
+        route.orderedPhotos.map((p) => [p.lat, p.lng] as [number, number])
+      );
+      map.fitBounds(bounds, { padding: [64, 64], maxZoom: 16 });
+    }
+    animProgressRef.current = 0;
+    setPlayProgress(0);
+    setPlayerOpen(true);
+    setIsPlaying(true);
+  };
+
+  const handleClosePlayer = () => {
+    setIsPlaying(false);
+    setPlayerOpen(false);
+    animProgressRef.current = 0;
+    setPlayProgress(0);
+  };
+
+  const handleTogglePlay = () => {
+    const maxVal = route.orderedPhotos.length - 1;
+    if (!isPlaying && animProgressRef.current >= maxVal - 0.001) {
+      animProgressRef.current = 0;
+      setPlayProgress(0);
+      renderAnimationAt(0, true);
+    }
+    setIsPlaying((v) => !v);
+  };
+
+  const handleResetPlayer = () => {
+    setIsPlaying(false);
+    animProgressRef.current = 0;
+    setPlayProgress(0);
+    renderAnimationAt(0, true);
+  };
+
+  const handleSeekPlayer = (value: number) => {
+    animProgressRef.current = value;
+    setPlayProgress(value);
+    renderAnimationAt(value, true);
+  };
+
+  const handleCycleSpeed = () => {
+    setPlaySpeed((prev) => {
+      const idx = SPEED_OPTIONS.indexOf(prev);
+      return SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
+    });
+  };
+
   const visibleMarkerCount = visualData
     ? visualData.visualClusters.length
     : route.orderedPhotos.length;
@@ -1025,6 +1312,21 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
           )}
         </div>
       </div>
+
+      {/* Route Playback Player (bottom-center) */}
+      <RoutePlayer
+        orderedPhotos={route.orderedPhotos}
+        isOpen={playerOpen}
+        isPlaying={isPlaying}
+        progress={playProgress}
+        speed={playSpeed}
+        onOpen={handleOpenPlayer}
+        onClose={handleClosePlayer}
+        onTogglePlay={handleTogglePlay}
+        onReset={handleResetPlayer}
+        onSeek={handleSeekPlayer}
+        onCycleSpeed={handleCycleSpeed}
+      />
 
       {/* Bottom-left route summary pill */}
       {route.stats.stopCount > 0 && (

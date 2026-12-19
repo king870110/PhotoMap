@@ -29,6 +29,12 @@ import {
 } from './utils/geo';
 import { parsePhotoBatch } from './utils/photoParser';
 import { createDemoPhotos } from './utils/demoData';
+import {
+  clearPersistedStorage,
+  loadPersistedState,
+  saveMetaToStorage,
+  savePhotosToStorage,
+} from './utils/storage';
 import { FilterBar } from './components/FilterBar';
 import { PhotoCard } from './components/PhotoCard';
 import { PhotoMap } from './components/PhotoMap';
@@ -133,6 +139,81 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
+  const hasHydratedRef = useRef(false);
+
+  // Restore saved photos & preferences from local IndexedDB on mount
+  useEffect(() => {
+    let active = true;
+    void loadPersistedState().then((saved) => {
+      if (!active) return;
+      if (saved) {
+        if (saved.photos.length > 0) {
+          setPhotos(saved.photos);
+          setFitBoundsNonce((n) => n + 1);
+          setNotice({
+            tone: 'info',
+            message: `已自動還原上次匯入的 ${saved.photos.length} 張照片（本機 IndexedDB 快取，無須重新匯入）`,
+          });
+        }
+        if (saved.skippedFiles.length > 0) {
+          setSkippedFiles(saved.skippedFiles);
+        }
+        if (saved.prefs.preferredCoverIds) {
+          setPreferredCoverIds(saved.prefs.preferredCoverIds);
+        }
+        if (saved.prefs.clusterCoverRule) {
+          setClusterCoverRule(saved.prefs.clusterCoverRule);
+        }
+        if (saved.prefs.markerMode) {
+          setMarkerMode(saved.prefs.markerMode);
+        }
+        if (typeof saved.prefs.clusteringEnabled === 'boolean') {
+          setClusteringEnabled(saved.prefs.clusteringEnabled);
+        }
+        if (typeof saved.prefs.showRoute === 'boolean') {
+          setShowRoute(saved.prefs.showRoute);
+        }
+      }
+      hasHydratedRef.current = true;
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-save photos whenever list changes (after initial hydration)
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void savePhotosToStorage(photos);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [photos]);
+
+  // Auto-save preferences & skipped files whenever they change
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveMetaToStorage(
+        {
+          preferredCoverIds,
+          clusterCoverRule,
+          markerMode,
+          clusteringEnabled,
+          showRoute,
+        },
+        skippedFiles
+      );
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    preferredCoverIds,
+    clusterCoverRule,
+    markerMode,
+    clusteringEnabled,
+    showRoute,
+    skippedFiles,
+  ]);
 
   // Set non-standard folder selection attributes via DOM API for clean TS types
   useEffect(() => {
@@ -392,6 +473,7 @@ export function App() {
     setDateFrom('');
     setDateTo('');
     setTab('all');
+    void clearPersistedStorage();
   };
 
   const handleFocusPhoto = (id: string) => {
