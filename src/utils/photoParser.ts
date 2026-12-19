@@ -16,7 +16,7 @@ const SUPPORTED_EXTENSIONS = new Set([
 	".avif",
 ])
 
-const MAX_THUMBNAIL_PX = 256
+const MAX_THUMBNAIL_PX = 512
 const THUMBNAIL_QUALITY = 0.6
 
 export interface ParseBatchResult {

@@ -885,10 +885,14 @@ export function App() {
 						style={{
 							transform: `scale(${previewScale})`,
 						}}
-						src={previewUrl ?? previewPhoto.thumbnail ?? undefined}
+						src={
+							previewUrl ??
+							(previewPhoto.originalUrl || previewPhoto.thumbnail) ??
+							undefined
+						}
 						alt={previewPhoto.name}
 						onError={() => {
-							if (!previewPhoto.originalUrl) {
+							if (!previewPhoto.originalUrl && previewPhoto.thumbnail) {
 								setPreviewUrl(previewPhoto.thumbnail)
 							}
 						}}
