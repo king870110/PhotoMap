@@ -333,7 +333,6 @@ function buildPopupHtml(photo: OrderedPhoto, total: number): string {
 }
 
 function buildClusterPopupHtml(cluster: VisualCluster, total: number): string {
-	const color = getClusterAccentColor(cluster, total)
 	const encodedClusterId = escapeHtml(cluster.visualId)
 	const coverIndex = cluster.items.findIndex(
 		(item) => item.id === cluster.coverPhoto.id,
@@ -345,33 +344,18 @@ function buildClusterPopupHtml(cluster: VisualCluster, total: number): string {
 			(safeCoverIndex - 1 + cluster.items.length) % cluster.items.length
 		]
 	const next = cluster.items[(safeCoverIndex + 1) % cluster.items.length]
-	const coverThumb = cover.thumbnail
-		? `<img class="pm-cl-current-thumb" src="${escapeHtml(cover.thumbnail)}" alt="" data-preview-photo="${escapeHtml(cover.id)}" />`
-		: `<div class="pm-cl-current-thumb pm-cl-empty">無圖</div>`
+	const popupHtml = buildPopupHtml(cover as OrderedPhoto, total)
 
 	return `
     <div class="pm-cluster-popup">
-      <div class="pm-cl-head">
-        <div>
-          <span class="pm-cl-badge" style="background:${color}">${cluster.items.length} 張照片</span>
-          <strong>區域聚合預覽</strong>
-        </div>
-        <span class="pm-cl-range-txt">#${cluster.minOrder} – #${cluster.maxOrder}</span>
-      </div>
-      <div class="pm-cl-current">
-        ${coverThumb}
-        <div class="pm-cl-current-meta">
-          <strong>${escapeHtml(cover.name)}</strong>
-          <span>${escapeHtml(formatDateTime(cover.takenAt))}</span>
-          <span>第 ${safeCoverIndex + 1} / ${cluster.items.length} 張</span>
-        </div>
-      </div>
+      <div class="pm-cl-current-count">重疊照片 ${safeCoverIndex + 1} / ${cluster.items.length}</div>
+      ${popupHtml}
       <div class="pm-cl-nav">
         <button type="button" data-set-cover="${escapeHtml(previous.id)}" data-cluster-id="${encodedClusterId}">上一張</button>
         <button type="button" data-set-cover="${escapeHtml(next.id)}" data-cluster-id="${encodedClusterId}">下一張</button>
       </div>
       <button type="button" class="pm-cl-zoom-btn" data-zoom-cluster="${encodedClusterId}">
-        放大展開此區域（顯示更多點）
+        縮放至此位置
       </button>
     </div>
   `
@@ -554,6 +538,33 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 				if (photoId) {
 					if (clusterId) pendingReopenClusterRef.current = clusterId
 					onSetCoverRef.current(photoId)
+					const cluster = clusterId
+						? visualClustersByIdRef.current.get(clusterId)
+						: null
+					if (cluster) {
+						const nextCover = cluster.items.find((item) => item.id === photoId)
+						if (nextCover) {
+							cluster.coverPhoto = nextCover
+							cluster.isUserPinnedCover = true
+							const marker = clusterMarkersByIdRef.current.get(cluster.visualId)
+							if (marker) {
+								marker.setIcon(
+									buildClusterIcon(
+										cluster,
+										orderedPhotosRef.current.length,
+										true,
+									),
+								)
+								marker.setPopupContent(
+									buildClusterPopupHtml(
+										cluster,
+										orderedPhotosRef.current.length,
+									),
+								)
+								marker.openPopup()
+							}
+						}
+					}
 				}
 				return
 			}
