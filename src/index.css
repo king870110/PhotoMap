@@ -371,11 +371,32 @@ input {
 
 .pm-progress-file {
 	margin-top: 4px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
 	font-size: 11px;
 	color: var(--text-soft);
+}
+
+.pm-progress-file > span {
+	min-width: 0;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+.pm-progress-refresh {
+	flex: none;
+	height: 26px;
+	padding: 0 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	color: var(--text-main);
+	background: #fff;
+	font-size: 11px;
+	cursor: pointer;
 }
 
 .pm-spin {
@@ -1195,6 +1216,12 @@ input {
 	background: var(--accent);
 	color: #ffffff;
 	border-color: var(--accent);
+}
+
+.pm-ctrl-btn.is-active:hover:not(:disabled) {
+	background: #ffffff;
+	color: #000000;
+	border-color: var(--border-strong);
 }
 
 .pm-ctrl-btn:disabled {

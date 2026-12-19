@@ -17,7 +17,7 @@ const SUPPORTED_EXTENSIONS = new Set([
 ])
 
 const MAX_THUMBNAIL_PX = 180
-const THUMBNAIL_QUALITY = 0.8
+const THUMBNAIL_QUALITY = 0.6
 
 export interface ParseBatchResult {
 	photos: PhotoRecord[]
@@ -371,6 +371,7 @@ export async function parsePhotoBatch(
 	existingIds: Set<string>,
 	onProgress?: (progress: ParseProgress) => void,
 	concurrency = 2,
+	onParsed?: (photo?: PhotoRecord, skipped?: SkippedFile) => void,
 ): Promise<ParseBatchResult> {
 	const photos: PhotoRecord[] = []
 	const skipped: SkippedFile[] = []
@@ -404,8 +405,10 @@ export async function parsePhotoBatch(
 			const result = await parseSingleFile(file)
 			if (result.photo) {
 				photos.push(result.photo)
+				onParsed?.(result.photo, undefined)
 			} else if (result.skipped) {
 				skipped.push(result.skipped)
+				onParsed?.(undefined, result.skipped)
 			}
 			done += 1
 			onProgress?.({ done, total, currentName: file.name })

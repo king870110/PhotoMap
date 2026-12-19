@@ -14,7 +14,6 @@ import {
 import type {
 	ClusterCoverRule,
 	FilterTab,
-	MarkerMode,
 	ParseProgress,
 	PhotoRecord,
 	SkippedFile,
@@ -64,8 +63,6 @@ export function App() {
 	const [dateFrom, setDateFrom] = useState("")
 	const [dateTo, setDateTo] = useState("")
 	const [showRoute, setShowRoute] = useState(true)
-	const [markerMode, setMarkerMode] = useState<MarkerMode>("number")
-	const [clusteringEnabled, setClusteringEnabled] = useState(true)
 	const [clusterCoverRule, setClusterCoverRule] =
 		useState<ClusterCoverRule>("earliest")
 	const [preferredCoverIds, setPreferredCoverIds] = useState<string[]>([])
@@ -121,6 +118,16 @@ export function App() {
 					: []),
 			])
 
+			const originalUrlById = new Map(
+				files.map((file) => [buildFileId(file), URL.createObjectURL(file)]),
+			)
+			setPhotos([...demoPhotos, ...kept])
+			setSkippedFiles(
+				preserveEdits
+					? baselineSkipped.filter((file) => fileIds.has(file.id))
+					: [],
+			)
+
 			const result = await parsePhotoBatch(
 				files,
 				keptIds,
@@ -129,13 +136,46 @@ export function App() {
 					setParsing(progress)
 				},
 				2,
+				(photo, skippedFile) => {
+					if (generation !== scanGenRef.current) return
+					if (photo) {
+						const tagged: PhotoRecord = {
+							...photo,
+							source: "folder",
+							originalUrl: originalUrlById.get(photo.id),
+						}
+						const previousEdit = previous.find(
+							(item) => item.relativePath === photo.relativePath,
+						)
+						if (
+							previousEdit?.coordSource === "manual" &&
+							isValidCoord(previousEdit.lat, previousEdit.lng)
+						) {
+							tagged.lat = previousEdit.lat
+							tagged.lng = previousEdit.lng
+							tagged.coordSource = "manual"
+							tagged.selected = previousEdit.selected
+						} else if (previousEdit) {
+							tagged.selected = previousEdit.selected
+						}
+						setPhotos((current) =>
+							current.some((item) => item.id === tagged.id)
+								? current
+								: [...current, tagged],
+						)
+					}
+					if (skippedFile) {
+						setSkippedFiles((current) =>
+							current.some((item) => item.id === skippedFile.id)
+								? current
+								: [...current, skippedFile],
+						)
+					}
+				},
 			)
 
 			if (generation !== scanGenRef.current) return
 
-			const originalUrlById = new Map(
-				files.map((file) => [buildFileId(file), URL.createObjectURL(file)]),
-			)
 			const mergedNew = result.photos.map((photo) => {
 				const tagged: PhotoRecord = {
 					...photo,
@@ -317,12 +357,6 @@ export function App() {
 				if (saved.prefs.clusterCoverRule) {
 					setClusterCoverRule(saved.prefs.clusterCoverRule)
 				}
-				if (saved.prefs.markerMode) {
-					setMarkerMode(saved.prefs.markerMode)
-				}
-				if (typeof saved.prefs.clusteringEnabled === "boolean") {
-					setClusteringEnabled(saved.prefs.clusteringEnabled)
-				}
 				if (typeof saved.prefs.showRoute === "boolean") {
 					setShowRoute(saved.prefs.showRoute)
 				}
@@ -407,22 +441,15 @@ export function App() {
 				{
 					preferredCoverIds,
 					clusterCoverRule,
-					markerMode,
-					clusteringEnabled,
+					markerMode: "thumbnail",
+					clusteringEnabled: true,
 					showRoute,
 				},
 				skippedFiles,
 			)
 		}, 250)
 		return () => window.clearTimeout(timer)
-	}, [
-		preferredCoverIds,
-		clusterCoverRule,
-		markerMode,
-		clusteringEnabled,
-		showRoute,
-		skippedFiles,
-	])
+	}, [preferredCoverIds, clusterCoverRule, showRoute, skippedFiles])
 
 	// Set non-standard folder selection attributes via DOM API for clean TS types
 	useEffect(() => {
@@ -972,7 +999,16 @@ export function App() {
 								}}
 							/>
 						</div>
-						<div className="pm-progress-file">{parsing.currentName}</div>
+						<div className="pm-progress-file">
+							<span>{parsing.currentName}</span>
+							<button
+								type="button"
+								className="pm-progress-refresh"
+								onClick={() => setFitBoundsNonce((nonce) => nonce + 1)}
+							>
+								整理地圖
+							</button>
+						</div>
 					</div>
 				)}
 
@@ -1177,10 +1213,6 @@ export function App() {
 					route={route}
 					showRoute={showRoute}
 					onToggleRoute={() => setShowRoute((v) => !v)}
-					markerMode={markerMode}
-					onChangeMarkerMode={setMarkerMode}
-					clusteringEnabled={clusteringEnabled}
-					onToggleClustering={() => setClusteringEnabled((v) => !v)}
 					coverRule={clusterCoverRule}
 					onChangeCoverRule={setClusterCoverRule}
 					preferredCoverIds={preferredCoverIds}

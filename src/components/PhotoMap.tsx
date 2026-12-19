@@ -5,9 +5,6 @@ import {
 	Crosshair,
 	Eye,
 	EyeOff,
-	Grid2x2,
-	Hash,
-	Image as ImageIcon,
 	Layers,
 	Maximize2,
 	Star,
@@ -37,10 +34,6 @@ interface PhotoMapProps {
 	route: ComputedRoute
 	showRoute: boolean
 	onToggleRoute: () => void
-	markerMode: MarkerMode
-	onChangeMarkerMode: (mode: MarkerMode) => void
-	clusteringEnabled: boolean
-	onToggleClustering: () => void
 	coverRule: ClusterCoverRule
 	onChangeCoverRule: (rule: ClusterCoverRule) => void
 	preferredCoverIds: string[]
@@ -402,10 +395,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	route,
 	showRoute,
 	onToggleRoute,
-	markerMode,
-	onChangeMarkerMode,
-	clusteringEnabled,
-	onToggleClustering,
 	coverRule,
 	onChangeCoverRule,
 	preferredCoverIds,
@@ -419,6 +408,8 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	fitBoundsNonce,
 	onOpenPreview,
 }) => {
+	const markerMode: MarkerMode = "thumbnail"
+	const clusteringEnabled = true
 	const containerRef = useRef<HTMLDivElement | null>(null)
 	const mapRef = useRef<L.Map | null>(null)
 	const tileLayerRef = useRef<L.TileLayer | null>(null)
@@ -1246,16 +1237,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 
 			{/* Top-right map toolbar */}
 			<div className="pm-map-controls">
-				<button
-					type="button"
-					className={`pm-ctrl-btn${clusteringEnabled ? " is-active" : ""}`}
-					onClick={onToggleClustering}
-					title="放大顯示更多點，縮小自動聚合成單一代表圖"
-				>
-					<Grid2x2 size={15} />
-					<span>{clusteringEnabled ? "區域聚合" : "全部展開"}</span>
-				</button>
-
 				{clusteringEnabled && (
 					<div className="pm-style-picker">
 						<button
@@ -1304,28 +1285,6 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 					{showRoute ? <Eye size={15} /> : <EyeOff size={15} />}
 					<span>{showRoute ? "顯示路線" : "隱藏路線"}</span>
 				</button>
-
-				<div className="pm-segmented" role="group" aria-label="標記樣式">
-					<button
-						type="button"
-						className={markerMode === "number" ? "is-active" : ""}
-						onClick={() => onChangeMarkerMode("number")}
-						title="編號圓點"
-					>
-						<Hash size={14} />
-						<span>編號</span>
-					</button>
-					<button
-						type="button"
-						className={markerMode === "thumbnail" ? "is-active" : ""}
-						onClick={() => onChangeMarkerMode("thumbnail")}
-						title="縮圖氣泡"
-					>
-						<ImageIcon size={14} />
-						<span>縮圖</span>
-					</button>
-				</div>
-
 				<button
 					type="button"
 					className="pm-ctrl-btn"
