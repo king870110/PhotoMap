@@ -74,6 +74,11 @@ export function App() {
 	} | null>(null)
 	const [fitBoundsNonce, setFitBoundsNonce] = useState(0)
 	const [parsing, setParsing] = useState<ParseProgress | null>(null)
+	const [pendingMapRefresh, setPendingMapRefresh] = useState<{
+		photos: PhotoRecord[]
+		skippedFiles: SkippedFile[]
+		preferredCoverIds: string[]
+	} | null>(null)
 	const [notice, setNotice] = useState<NoticeState | null>(null)
 	const [folderName, setFolderName] = useState<string | null>(null)
 	const [folderNeedsGrant, setFolderNeedsGrant] = useState(false)
@@ -93,11 +98,13 @@ export function App() {
 			label: string,
 			baselinePhotos: PhotoRecord[],
 			baselineSkipped: SkippedFile[],
+			preferredCoverIds: string[],
 			preserveEdits: boolean,
 			scanGeneration?: number,
 		) => {
 			const generation = scanGeneration ?? ++scanGenRef.current
 			setNotice(null)
+			setPendingMapRefresh(null)
 
 			const demoPhotos = baselinePhotos.filter(isDemoPhoto)
 			const previous = preserveEdits
@@ -130,12 +137,6 @@ export function App() {
 			const originalUrlById = new Map(
 				files.map((file) => [buildFileId(file), URL.createObjectURL(file)]),
 			)
-			setPhotos([...demoPhotos, ...kept])
-			setSkippedFiles(
-				preserveEdits
-					? baselineSkipped.filter((file) => fileIds.has(file.id))
-					: [],
-			)
 
 			const result = await parsePhotoBatch(
 				filesToParse,
@@ -145,42 +146,6 @@ export function App() {
 					setParsing(progress)
 				},
 				2,
-				(photo, skippedFile) => {
-					if (generation !== scanGenRef.current) return
-					if (photo) {
-						const tagged: PhotoRecord = {
-							...photo,
-							source: "folder",
-							originalUrl: originalUrlById.get(photo.id),
-						}
-						const previousEdit = previous.find(
-							(item) => item.relativePath === photo.relativePath,
-						)
-						if (
-							previousEdit?.coordSource === "manual" &&
-							isValidCoord(previousEdit.lat, previousEdit.lng)
-						) {
-							tagged.lat = previousEdit.lat
-							tagged.lng = previousEdit.lng
-							tagged.coordSource = "manual"
-							tagged.selected = previousEdit.selected
-						} else if (previousEdit) {
-							tagged.selected = previousEdit.selected
-						}
-						setPhotos((current) =>
-							current.some((item) => item.id === tagged.id)
-								? current
-								: [...current, tagged],
-						)
-					}
-					if (skippedFile) {
-						setSkippedFiles((current) =>
-							current.some((item) => item.id === skippedFile.id)
-								? current
-								: [...current, skippedFile],
-						)
-					}
-				},
 			)
 
 			if (generation !== scanGenRef.current) return
@@ -216,25 +181,29 @@ export function App() {
 			const keptSkipped = preserveEdits
 				? baselineSkipped.filter((file) => fileIds.has(file.id))
 				: []
-
-			setPhotos(nextPhotos)
-			setSkippedFiles([...keptSkipped, ...result.skipped])
-			setPreferredCoverIds((prevIds) => {
-				const pathByOldId = new Map(
-					previous.map((photo) => [photo.id, photo.relativePath]),
-				)
-				const idByPath = new Map(
-					nextPhotos.map((photo) => [photo.relativePath, photo.id]),
-				)
-				const alive = new Set(nextPhotos.map((photo) => photo.id))
-				const remapped = prevIds.map((id) => {
+			const nextSkipped = [...keptSkipped, ...result.skipped]
+			const pathByOldId = new Map(
+				previous.map((photo) => [photo.id, photo.relativePath]),
+			)
+			const idByPath = new Map(
+				nextPhotos.map((photo) => [photo.relativePath, photo.id]),
+			)
+			const alive = new Set(nextPhotos.map((photo) => photo.id))
+			const nextPreferredCoverIds = preferredCoverIds
+				.map((id) => {
 					const path = pathByOldId.get(id)
 					if (!path) return id
 					return idByPath.get(path) ?? id
 				})
-				return remapped.filter(
-					(id, index) => alive.has(id) && remapped.indexOf(id) === index,
+				.filter(
+					(id, index, ids) =>
+						alive.has(id) && ids.indexOf(id) === index,
 				)
+
+			setPendingMapRefresh({
+				photos: nextPhotos,
+				skippedFiles: nextSkipped,
+				preferredCoverIds: nextPreferredCoverIds,
 			})
 
 			setParsing(null)
@@ -271,10 +240,12 @@ export function App() {
 		async (
 			baselinePhotos: PhotoRecord[],
 			baselineSkipped: SkippedFile[],
+			preferredCoverIds: string[],
 			preserveEdits = true,
 		) => {
 			const generation = ++scanGenRef.current
 			setParsing({ done: 0, total: 0, currentName: "正在掃描固定資料夾…" })
+			setPendingMapRefresh(null)
 			const result = await syncMountedFolder(
 				baselinePhotos,
 				baselineSkipped,
@@ -307,9 +278,13 @@ export function App() {
 			const keptSkipped = baselineSkipped.filter(
 				(file) => !removed.has(file.id),
 			)
+			const nextSkipped = [...keptSkipped, ...result.newSkipped]
 
-			setPhotos(nextPhotos)
-			setSkippedFiles([...keptSkipped, ...result.newSkipped])
+			setPendingMapRefresh({
+				photos: nextPhotos,
+				skippedFiles: nextSkipped,
+				preferredCoverIds,
+			})
 
 			const located = nextPhotos.filter((photo) =>
 				isValidCoord(photo.lat, photo.lng),
@@ -366,7 +341,12 @@ export function App() {
 			hasHydratedRef.current = true
 
 			if (!handle) {
-				await scanMountedFolder(baselinePhotos, baselineSkipped, true)
+				await scanMountedFolder(
+					baselinePhotos,
+					baselineSkipped,
+					saved?.prefs.preferredCoverIds ?? [],
+					true,
+				)
 				return
 			}
 
@@ -408,6 +388,7 @@ export function App() {
 					handle.name,
 					baselinePhotos,
 					baselineSkipped,
+					saved?.prefs.preferredCoverIds ?? [],
 					true,
 					generation,
 				)
@@ -492,6 +473,7 @@ export function App() {
 				handle.name,
 				photos,
 				skippedFiles,
+				preferredCoverIds,
 				preserveEdits,
 				generation,
 			)
@@ -556,7 +538,7 @@ export function App() {
 	const handleRescanFolder = async () => {
 		const handle = folderHandleRef.current
 		if (!handle && mountedFolderAvailable) {
-			await scanMountedFolder(photos, skippedFiles, true)
+			await scanMountedFolder(photos, skippedFiles, preferredCoverIds, true)
 			return
 		}
 		if (!handle) {
@@ -574,6 +556,15 @@ export function App() {
 		await scanHandle(handle, true)
 	}
 
+	const handleApplyPendingMapRefresh = () => {
+		if (!pendingMapRefresh) return
+		setPhotos(pendingMapRefresh.photos)
+		setSkippedFiles(pendingMapRefresh.skippedFiles)
+		setPreferredCoverIds(pendingMapRefresh.preferredCoverIds)
+		setPendingMapRefresh(null)
+		setFitBoundsNonce((nonce) => nonce + 1)
+	}
+
 	const handleFallbackFolderChange = (
 		e: React.ChangeEvent<HTMLInputElement>,
 	) => {
@@ -589,7 +580,14 @@ export function App() {
 		setMountedFolderAvailable(false)
 		setFolderNeedsGrant(false)
 		void clearDirectoryHandle()
-		void applyImageFiles(files, rootName, photos, skippedFiles, false).then(
+		void applyImageFiles(
+			files,
+			rootName,
+			photos,
+			skippedFiles,
+			preferredCoverIds,
+			false,
+		).then(
 			() => {
 				setNotice((current) =>
 					current
@@ -750,6 +748,7 @@ export function App() {
 		setPreferredCoverIds([])
 		setActivePhotoId(null)
 		setPickingPhotoId(null)
+		setPendingMapRefresh(null)
 		setNotice(null)
 		setFolderName(null)
 		setFolderNeedsGrant(false)
@@ -1102,10 +1101,17 @@ export function App() {
 						</div>
 						<div className="pm-progress-file">
 							<span>{parsing.currentName}</span>
+						</div>
+					</div>
+				)}
+				{pendingMapRefresh && (
+					<div className="pm-progress">
+						<div className="pm-progress-file">
+							<span>照片解析完成，地圖尚未更新</span>
 							<button
 								type="button"
 								className="pm-progress-refresh"
-								onClick={() => setFitBoundsNonce((nonce) => nonce + 1)}
+								onClick={handleApplyPendingMapRefresh}
 							>
 								整理地圖
 							</button>
