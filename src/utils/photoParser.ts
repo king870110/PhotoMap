@@ -133,7 +133,30 @@ async function generateThumbnail(file: File): Promise<ThumbnailResult> {
 				decoded: true,
 			}
 		} catch {
-			// Fall through to <img> decoding fallback
+			// Fall through to HEIC/HEIF conversion and HTML image decoding
+		}
+	}
+
+	const lowerName = file.name.toLowerCase()
+	if (lowerName.endsWith(".heic") || lowerName.endsWith(".heif")) {
+		try {
+			const { default: heic2any } = await import("heic2any")
+			const converted = await heic2any({
+				blob: file,
+				toType: "image/jpeg",
+				quality: THUMBNAIL_QUALITY,
+			})
+			const jpegBlob = Array.isArray(converted) ? converted[0] : converted
+			if (jpegBlob instanceof Blob) {
+				const jpegFile = new File(
+					[jpegBlob],
+					`${file.name.replace(/\.(heic|heif)$/i, "")}.jpg`,
+					{ type: "image/jpeg", lastModified: file.lastModified },
+				)
+				return generateThumbnail(jpegFile)
+			}
+		} catch {
+			// Fall through to the HTML image decoder below
 		}
 	}
 
