@@ -98,11 +98,6 @@ export function App() {
 		) => {
 			const generation = scanGeneration ?? ++scanGenRef.current
 			setNotice(null)
-			setParsing({
-				done: 0,
-				total: Math.max(files.length, 1),
-				currentName: "正在讀取照片…",
-			})
 
 			const demoPhotos = baselinePhotos.filter(isDemoPhoto)
 			const previous = preserveEdits
@@ -118,6 +113,19 @@ export function App() {
 							.map((file) => file.id)
 					: []),
 			])
+			const filesToParse = files.filter(
+				(file) => !keptIds.has(buildFileId(file)),
+			)
+
+			if (filesToParse.length > 0) {
+				setParsing({
+					done: 0,
+					total: filesToParse.length,
+					currentName: "正在讀取新增照片…",
+				})
+			} else {
+				setParsing(null)
+			}
 
 			const originalUrlById = new Map(
 				files.map((file) => [buildFileId(file), URL.createObjectURL(file)]),
@@ -130,7 +138,7 @@ export function App() {
 			)
 
 			const result = await parsePhotoBatch(
-				files,
+				filesToParse,
 				keptIds,
 				(progress) => {
 					if (generation !== scanGenRef.current) return
