@@ -1,0 +1,10 @@
+services:
+  photomap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: photomap:local
+    container_name: photomap
+    ports:
+      - "${PORT:-8080}:80"
+    restart: unless-stopped
