@@ -768,6 +768,38 @@ export function App() {
 	)
 	const [previewUrl, setPreviewUrl] = useState<string | null>(null)
 	const [previewScale, setPreviewScale] = useState(1)
+	const navigatePreview = useCallback(
+		(delta: -1 | 1) => {
+			if (!previewPhotoId) return
+			const routeCluster = route.clusters.find((item) =>
+				item.items.some((photo) => photo.id === previewPhotoId),
+			)
+			if (!routeCluster || routeCluster.items.length < 2) return
+
+			const cluster = routeCluster
+			const index = cluster.items.findIndex(
+				(photo) => photo.id === previewPhotoId,
+			)
+			if (index < 0) return
+			const nextIndex =
+				(index + delta + cluster.items.length) % cluster.items.length
+			const nextPhoto = cluster.items[nextIndex]
+
+			setPreviewPhotoId(nextPhoto.id)
+			setActivePhotoId(nextPhoto.id)
+			setPreferredCoverIds((prev) => [
+				...prev.filter((id) => id !== nextPhoto.id),
+				nextPhoto.id,
+			])
+
+			window.dispatchEvent(
+				new CustomEvent("photomap-preview-navigation", {
+					detail: { photoId: nextPhoto.id },
+				}),
+			)
+		},
+		[previewPhotoId, route.clusters],
+	)
 
 	useEffect(() => {
 		if (!previewPhoto) {
@@ -820,11 +852,22 @@ export function App() {
 	useEffect(() => {
 		if (!previewPhotoId) return
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setPreviewPhotoId(null)
+			if (event.key === "Escape") {
+				setPreviewPhotoId(null)
+				return
+			}
+			if (event.key === "ArrowLeft") {
+				event.preventDefault()
+				navigatePreview(-1)
+			}
+			if (event.key === "ArrowRight") {
+				event.preventDefault()
+				navigatePreview(1)
+			}
 		}
 		window.addEventListener("keydown", handleKeyDown)
 		return () => window.removeEventListener("keydown", handleKeyDown)
-	}, [previewPhotoId])
+	}, [navigatePreview, previewPhotoId])
 
 	return (
 		<div className="pm-shell">
@@ -839,6 +882,13 @@ export function App() {
 						className="pm-photo-preview-toolbar"
 						onClick={(event) => event.stopPropagation()}
 					>
+						<button
+							type="button"
+							onClick={() => navigatePreview(-1)}
+							title="上一張重疊照片"
+						>
+							←
+						</button>
 						<button
 							type="button"
 							onClick={() =>
@@ -863,6 +913,13 @@ export function App() {
 							title="放大"
 						>
 							＋
+						</button>
+						<button
+							type="button"
+							onClick={() => navigatePreview(1)}
+							title="下一張重疊照片"
+						>
+							→
 						</button>
 					</div>
 					<button

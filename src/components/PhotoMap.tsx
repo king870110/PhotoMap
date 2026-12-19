@@ -420,6 +420,43 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	const [playSpeed, setPlaySpeed] = useState(1)
 	const [viewportNonce, setViewportNonce] = useState(0)
 
+	useEffect(() => {
+		const handlePreviewNavigation = (event: Event) => {
+			const photoId = (event as CustomEvent<{ photoId?: string }>).detail
+				?.photoId
+			if (!photoId) return
+
+			for (const cluster of visualClustersByIdRef.current.values()) {
+				const nextCover = cluster.items.find((photo) => photo.id === photoId)
+				if (!nextCover) continue
+
+				cluster.coverPhoto = nextCover
+				cluster.isUserPinnedCover = true
+				const marker = clusterMarkersByIdRef.current.get(cluster.visualId)
+				if (marker) {
+					marker.setIcon(
+						buildClusterIcon(cluster, orderedPhotosRef.current.length, true),
+					)
+					marker.setPopupContent(
+						buildClusterPopupHtml(cluster, orderedPhotosRef.current.length),
+					)
+					marker.openPopup()
+				}
+				break
+			}
+		}
+
+		window.addEventListener(
+			"photomap-preview-navigation",
+			handlePreviewNavigation,
+		)
+		return () =>
+			window.removeEventListener(
+				"photomap-preview-navigation",
+				handlePreviewNavigation,
+			)
+	}, [])
+
 	const legDurations = useMemo(
 		() => computeLegDurationsSec(route.orderedPhotos),
 		[route.orderedPhotos],
