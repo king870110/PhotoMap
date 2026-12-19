@@ -80,6 +80,7 @@ export function App() {
 	const [notice, setNotice] = useState<NoticeState | null>(null)
 	const [folderName, setFolderName] = useState<string | null>(null)
 	const [folderNeedsGrant, setFolderNeedsGrant] = useState(false)
+	const [listLimit, setListLimit] = useState(100)
 	const [mountedFolderAvailable, setMountedFolderAvailable] = useState(false)
 
 	const folderInputRef = useRef<HTMLInputElement | null>(null)
@@ -126,7 +127,7 @@ export function App() {
 					if (generation !== scanGenRef.current) return
 					setParsing(progress)
 				},
-				4,
+				2,
 			)
 
 			if (generation !== scanGenRef.current) return
@@ -604,6 +605,10 @@ export function App() {
 		}
 	}, [filteredPhotos, skippedFiles.length])
 
+	useEffect(() => {
+		setListLimit(100)
+	}, [tab, keyword, dateFrom, dateTo])
+
 	const visibleListPhotos = useMemo(() => {
 		if (tab === "located") {
 			return sortedFilteredPhotos.filter((p) => isValidCoord(p.lat, p.lng))
@@ -931,23 +936,36 @@ export function App() {
 							{skippedFiles.length === 0 ? (
 								<div className="pm-list-empty">沒有被略過的檔案</div>
 							) : (
-								skippedFiles.map((file) => (
-									<div key={file.id} className="pm-skipped-card">
-										<AlertTriangle size={16} className="pm-skipped-icon" />
-										<div className="pm-skipped-body">
-											<div
-												className="pm-skipped-name"
-												title={file.relativePath}
-											>
-												{file.name}
-											</div>
-											<div className="pm-skipped-reason">{file.reason}</div>
-											<div className="pm-skipped-meta">
-												{formatFileSize(file.size)}
+								<>
+									{skippedFiles.slice(0, listLimit).map((file) => (
+										<div key={file.id} className="pm-skipped-card">
+											<AlertTriangle size={16} className="pm-skipped-icon" />
+											<div className="pm-skipped-body">
+												<div
+													className="pm-skipped-name"
+													title={file.relativePath}
+												>
+													{file.name}
+												</div>
+												<div className="pm-skipped-reason">{file.reason}</div>
+												<div className="pm-skipped-meta">
+													{formatFileSize(file.size)}
+												</div>
 											</div>
 										</div>
-									</div>
-								))
+									))}
+									{skippedFiles.length > listLimit && (
+										<button
+											type="button"
+											className="pm-missing-jump"
+											onClick={() => setListLimit((limit) => limit + 100)}
+										>
+											載入更多略過檔案（已顯示{" "}
+											{Math.min(listLimit, skippedFiles.length)} /{" "}
+											{skippedFiles.length}）
+										</button>
+									)}
+								</>
 							)}
 						</div>
 					) : (
@@ -979,26 +997,39 @@ export function App() {
 									目前篩選條件下沒有符合的照片
 								</div>
 							) : (
-								visibleListPhotos.map((photo) => (
-									<PhotoCard
-										key={photo.id}
-										photo={photo}
-										routeInfo={routeInfoById.get(photo.id)}
-										totalStops={route.orderedPhotos.length}
-										isActive={activePhotoId === photo.id}
-										isPicking={pickingPhotoId === photo.id}
-										isPinnedCover={preferredCoverIds.includes(photo.id)}
-										onToggleSelect={handleToggleSelect}
-										onToggleCover={handleToggleCover}
-										onFocus={handleFocusPhoto}
-										onStartPick={(id) =>
-											setPickingPhotoId((prev) => (prev === id ? null : id))
-										}
-										onSetManualCoord={handleSetManualCoord}
-										onClearManualCoord={handleClearManualCoord}
-										onRemove={handleRemovePhoto}
-									/>
-								))
+								visibleListPhotos
+									.slice(0, listLimit)
+									.map((photo) => (
+										<PhotoCard
+											key={photo.id}
+											photo={photo}
+											routeInfo={routeInfoById.get(photo.id)}
+											totalStops={route.orderedPhotos.length}
+											isActive={activePhotoId === photo.id}
+											isPicking={pickingPhotoId === photo.id}
+											isPinnedCover={preferredCoverIds.includes(photo.id)}
+											onToggleSelect={handleToggleSelect}
+											onToggleCover={handleToggleCover}
+											onFocus={handleFocusPhoto}
+											onStartPick={(id) =>
+												setPickingPhotoId((prev) => (prev === id ? null : id))
+											}
+											onSetManualCoord={handleSetManualCoord}
+											onClearManualCoord={handleClearManualCoord}
+											onRemove={handleRemovePhoto}
+										/>
+									))
+							)}
+							{visibleListPhotos.length > listLimit && (
+								<button
+									type="button"
+									className="pm-missing-jump"
+									onClick={() => setListLimit((limit) => limit + 100)}
+								>
+									載入更多（已顯示{" "}
+									{Math.min(listLimit, visibleListPhotos.length)} /{" "}
+									{visibleListPhotos.length}）
+								</button>
 							)}
 						</div>
 					)}
