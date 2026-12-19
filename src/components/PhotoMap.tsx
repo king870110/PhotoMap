@@ -54,8 +54,8 @@ const OFFLINE_GRID_TILE = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent
 )}`;
 
 const MAP_STYLE_LABELS: Record<MapStyleId, string> = {
+  osm: 'OpenStreetMap',
   positron: '簡潔淺色',
-  osm: '標準地圖',
   offline: '離線網格',
 };
 
@@ -77,9 +77,10 @@ function getMarkerColor(order: number, total: number): string {
 
 function createTileLayer(style: MapStyleId): L.TileLayer {
   if (style === 'osm') {
-    return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors',
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
     });
   }
   if (style === 'offline') {
@@ -231,7 +232,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
   const lastFitSignatureRef = useRef<string>('');
   const lastFitNonceRef = useRef<number>(0);
 
-  const [mapStyle, setMapStyle] = useState<MapStyleId>('positron');
+  const [mapStyle, setMapStyle] = useState<MapStyleId>('osm');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [zoomVersion, setZoomVersion] = useState(0);
 
@@ -251,7 +252,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    const tiles = createTileLayer('positron').addTo(map);
+    const tiles = createTileLayer('osm').addTo(map);
     const routeLayer = L.layerGroup().addTo(map);
     const tetherLayer = L.layerGroup().addTo(map);
     const markerLayer = L.layerGroup().addTo(map);
