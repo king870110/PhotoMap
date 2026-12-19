@@ -238,14 +238,14 @@ function buildClusterIcon(
         <div class="pm-cluster-stack"></div>
         <div class="pm-cluster-card">
           ${media}
-          ${pinnedDot}
-          <span class="pm-cluster-range">${rangeLabel}</span>
         </div>
+        ${pinnedDot}
+        <span class="pm-cluster-range">${rangeLabel}</span>
         <span class="pm-cluster-count">${count}</span>
       </div>
     `,
-    iconSize: [58, 58],
-    iconAnchor: [29, 29],
+    iconSize: [60, 60],
+    iconAnchor: [30, 30],
     popupAnchor: [0, -32],
     tooltipAnchor: [0, -30],
   });
