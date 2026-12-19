@@ -1988,6 +1988,63 @@ input {
 	color: #ffffff;
 }
 
+.pm-cl-current {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-top: 10px;
+	padding: 8px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: #f8fafc;
+}
+
+.pm-cl-current-thumb {
+	width: 72px;
+	height: 72px;
+	flex: none;
+	object-fit: cover;
+	border-radius: 6px;
+	cursor: pointer;
+}
+
+.pm-cl-current-meta {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.pm-cl-current-meta strong,
+.pm-cl-current-meta span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pm-cl-nav {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 6px;
+	margin-top: 8px;
+}
+
+.pm-cl-nav button {
+	height: 32px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: #fff;
+	color: var(--text-main);
+	font-size: 12px;
+	font-weight: 700;
+	cursor: pointer;
+}
+
+.pm-cl-nav button:hover {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
 .pm-cl-zoom-btn {
 	margin-top: 9px;
 	width: 100%;

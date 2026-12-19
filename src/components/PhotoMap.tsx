@@ -335,43 +335,19 @@ function buildPopupHtml(photo: OrderedPhoto, total: number): string {
 function buildClusterPopupHtml(cluster: VisualCluster, total: number): string {
 	const color = getClusterAccentColor(cluster, total)
 	const encodedClusterId = escapeHtml(cluster.visualId)
-	const popupItemLimit = 100
-	const renderedItems = cluster.items.slice(0, popupItemLimit)
-
-	const itemsHtml = renderedItems
-		.map((item) => {
-			const isCover = item.id === cluster.coverPhoto.id
-			const thumb = `<div class="pm-cl-thumb pm-cl-empty">${item.order}</div>`
-			const encodedId = escapeHtml(item.id)
-			return `
-        <div class="pm-cl-item${isCover ? " is-cover" : ""}">
-          <div class="pm-cl-thumb-wrap" data-focus-photo="${encodedId}" title="放大檢視此張">
-            ${thumb}
-            <span class="pm-cl-num" style="background:${getMarkerColor(item.order, total)}">${item.order}</span>
-          </div>
-          <div class="pm-cl-meta" data-focus-photo="${encodedId}">
-            <div class="pm-cl-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
-            <div class="pm-cl-time">${escapeHtml(formatDateTime(item.takenAt))}</div>
-          </div>
-          <button
-            type="button"
-            class="pm-cl-cover-btn${isCover ? " is-active" : ""}"
-            data-set-cover="${encodedId}"
-            data-cluster-id="${encodedClusterId}"
-            title="${isCover ? "目前封面照片" : "設為此區封面照片"}"
-          >
-            ${isCover ? "★ 封面" : "設封面"}
-          </button>
-        </div>
-      `
-		})
-		.join("")
-
-	const remainingCount = cluster.items.length - renderedItems.length
-	const remainingHtml =
-		remainingCount > 0
-			? `<div class="pm-cl-overflow">另有 ${remainingCount} 張照片；請放大展開或縮放地圖。</div>`
-			: ""
+	const coverIndex = cluster.items.findIndex(
+		(item) => item.id === cluster.coverPhoto.id,
+	)
+	const safeCoverIndex = coverIndex >= 0 ? coverIndex : 0
+	const cover = cluster.items[safeCoverIndex]
+	const previous =
+		cluster.items[
+			(safeCoverIndex - 1 + cluster.items.length) % cluster.items.length
+		]
+	const next = cluster.items[(safeCoverIndex + 1) % cluster.items.length]
+	const coverThumb = cover.thumbnail
+		? `<img class="pm-cl-current-thumb" src="${escapeHtml(cover.thumbnail)}" alt="" data-preview-photo="${escapeHtml(cover.id)}" />`
+		: `<div class="pm-cl-current-thumb pm-cl-empty">無圖</div>`
 
 	return `
     <div class="pm-cluster-popup">
@@ -382,8 +358,18 @@ function buildClusterPopupHtml(cluster: VisualCluster, total: number): string {
         </div>
         <span class="pm-cl-range-txt">#${cluster.minOrder} – #${cluster.maxOrder}</span>
       </div>
-      <div class="pm-cl-hint">點「設封面」可切換此聚合點顯示的代表圖片</div>
-      <div class="pm-cl-list">${itemsHtml}${remainingHtml}</div>
+      <div class="pm-cl-current">
+        ${coverThumb}
+        <div class="pm-cl-current-meta">
+          <strong>${escapeHtml(cover.name)}</strong>
+          <span>${escapeHtml(formatDateTime(cover.takenAt))}</span>
+          <span>第 ${safeCoverIndex + 1} / ${cluster.items.length} 張</span>
+        </div>
+      </div>
+      <div class="pm-cl-nav">
+        <button type="button" data-set-cover="${escapeHtml(previous.id)}" data-cluster-id="${encodedClusterId}">上一張</button>
+        <button type="button" data-set-cover="${escapeHtml(next.id)}" data-cluster-id="${encodedClusterId}">下一張</button>
+      </div>
       <button type="button" class="pm-cl-zoom-btn" data-zoom-cluster="${encodedClusterId}">
         放大展開此區域（顯示更多點）
       </button>
@@ -829,85 +815,82 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 			return
 		}
 
-		// Fully expanded mode (clustering disabled OR zoom >= UNCLUSTER_ZOOM)
-		const ringRadiusPx = markerMode === "thumbnail" ? 36 : 26
+		// Fully expanded mode: overlapping photos are still represented by one marker.
 		const visibleBounds = map.getBounds()
 		let visibleMarkerCount = 0
 
 		route.clusters.forEach((cluster) => {
-			const count = cluster.items.length
 			const anchorLatLng = L.latLng(cluster.lat, cluster.lng)
-			const anchorPt = map.latLngToLayerPoint(anchorLatLng)
+			if (!visibleBounds.contains(anchorLatLng)) return
+			if (visibleMarkerCount >= MAX_VISIBLE_MARKERS) return
 
-			if (count > 1) {
-				L.circleMarker(anchorLatLng, {
-					radius: 4.5,
-					fillColor: "#0f172a",
-					color: "#ffffff",
-					weight: 2,
-					fillOpacity: 0.9,
-					interactive: false,
-				}).addTo(tetherLayer)
-			}
+			visibleMarkerCount += 1
 
-			cluster.items.forEach((photo, idx) => {
-				if (visibleMarkerCount >= MAX_VISIBLE_MARKERS) return
-				if (!visibleBounds.contains(L.latLng(photo.lat, photo.lng))) return
-
-				visibleMarkerCount += 1
-				let displayLatLng = L.latLng(photo.lat, photo.lng)
-
-				if (count > 1) {
-					const ringIndex = Math.floor(idx / 8)
-					const idxInRing = idx % 8
-					const itemsInRing = Math.min(8, count - ringIndex * 8)
-					const angle = (2 * Math.PI * idxInRing) / itemsInRing - Math.PI / 2
-					const radius = ringRadiusPx + ringIndex * (ringRadiusPx * 0.9)
-					const offsetPt = L.point(
-						anchorPt.x + Math.cos(angle) * radius,
-						anchorPt.y + Math.sin(angle) * radius,
-					)
-					displayLatLng = map.layerPointToLatLng(offsetPt)
-
-					L.polyline([anchorLatLng, displayLatLng], {
-						color: "#475569",
-						weight: 1.5,
-						opacity: 0.65,
-						dashArray: "3 3",
-						interactive: false,
-					}).addTo(tetherLayer)
+			if (cluster.items.length > 1) {
+				const visualItems = cluster.items.map((photo) => ({ ...photo }))
+				const visualCluster: VisualCluster = {
+					visualId: `forced-${cluster.clusterId}`,
+					lat: cluster.lat,
+					lng: cluster.lng,
+					items: visualItems,
+					coverPhoto:
+						visualItems.find((photo) => preferredCoverIds.includes(photo.id)) ??
+						visualItems[0],
+					isUserPinnedCover: visualItems.some((photo) =>
+						preferredCoverIds.includes(photo.id),
+					),
+					minOrder: visualItems[0].order,
+					maxOrder: visualItems[visualItems.length - 1].order,
 				}
-
-				const isActive = photo.id === activePhotoId
-				const marker = L.marker(displayLatLng, {
-					icon: buildMarkerIcon(photo, total, markerMode, isActive),
-					zIndexOffset: isActive
-						? 1000
-						: photo.order === total
-							? 200
-							: photo.order,
+				const containsActive = visualItems.some(
+					(photo) => photo.id === activePhotoId,
+				)
+				const marker = L.marker(anchorLatLng, {
+					icon: buildClusterIcon(visualCluster, total, containsActive),
+					zIndexOffset: containsActive ? 900 : 300 + visualItems.length,
 				})
-
-				marker.bindTooltip(buildTooltipHtml(photo, total), {
+				marker.bindTooltip(buildClusterTooltipHtml(visualCluster, total), {
 					direction: "top",
-					offset: [0, -6],
+					offset: [0, -8],
 					className: "pm-tooltip-shell",
 					opacity: 1,
 				})
-
-				marker.bindPopup(buildPopupHtml(photo, total), {
-					maxWidth: 270,
-					className: "pm-popup-shell",
+				marker.bindPopup(buildClusterPopupHtml(visualCluster, total), {
+					maxWidth: 310,
+					className: "pm-popup-shell pm-cluster-popup-shell",
 				})
-
-				marker.on("click", () => {
-					if (pickingPhotoRef.current) return
-					onSelectRef.current(photo.id)
-				})
-
 				marker.addTo(markerLayer)
-				markersByIdRef.current.set(photo.id, marker)
+				clusterMarkersByIdRef.current.set(visualCluster.visualId, marker)
+				visualClustersByIdRef.current.set(visualCluster.visualId, visualCluster)
+				return
+			}
+
+			const photo = cluster.items[0]
+			const isActive = photo.id === activePhotoId
+			const marker = L.marker(anchorLatLng, {
+				icon: buildMarkerIcon(photo, total, markerMode, isActive),
+				zIndexOffset: isActive
+					? 1000
+					: photo.order === total
+						? 200
+						: photo.order,
 			})
+			marker.bindTooltip(buildTooltipHtml(photo, total), {
+				direction: "top",
+				offset: [0, -6],
+				className: "pm-tooltip-shell",
+				opacity: 1,
+			})
+			marker.bindPopup(buildPopupHtml(photo, total), {
+				maxWidth: 270,
+				className: "pm-popup-shell",
+			})
+			marker.on("click", () => {
+				if (pickingPhotoRef.current) return
+				onSelectRef.current(photo.id)
+			})
+			marker.addTo(markerLayer)
+			markersByIdRef.current.set(photo.id, marker)
 		})
 
 		if (pendingFocusPhotoRef.current) {
