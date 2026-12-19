@@ -421,6 +421,20 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	const [viewportNonce, setViewportNonce] = useState(0)
 
 	useEffect(() => {
+		const handlePreviewState = (event: Event) => {
+			const open = (event as CustomEvent<{ open?: boolean }>).detail?.open
+			const map = mapRef.current
+			if (!map) return
+			if (open) map.keyboard.disable()
+			else map.keyboard.enable()
+		}
+
+		window.addEventListener("photomap-preview-state", handlePreviewState)
+		return () =>
+			window.removeEventListener("photomap-preview-state", handlePreviewState)
+	}, [])
+
+	useEffect(() => {
 		const handlePreviewNavigation = (event: Event) => {
 			const photoId = (event as CustomEvent<{ photoId?: string }>).detail
 				?.photoId
@@ -501,6 +515,7 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 			center: DEFAULT_CENTER,
 			zoom: DEFAULT_ZOOM,
 			zoomControl: false,
+			keyboard: true,
 		})
 
 		L.control.zoom({ position: "bottomright" }).addTo(map)

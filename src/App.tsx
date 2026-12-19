@@ -850,6 +850,11 @@ export function App() {
 	}, [previewPhoto])
 
 	useEffect(() => {
+		window.dispatchEvent(
+			new CustomEvent("photomap-preview-state", {
+				detail: { open: Boolean(previewPhotoId) },
+			}),
+		)
 		if (!previewPhotoId) return
 		const handleKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
@@ -858,15 +863,19 @@ export function App() {
 			}
 			if (event.key === "ArrowLeft") {
 				event.preventDefault()
+				event.stopPropagation()
 				navigatePreview(-1)
+				return
 			}
 			if (event.key === "ArrowRight") {
 				event.preventDefault()
+				event.stopPropagation()
 				navigatePreview(1)
+				return
 			}
 		}
-		window.addEventListener("keydown", handleKeyDown)
-		return () => window.removeEventListener("keydown", handleKeyDown)
+		window.addEventListener("keydown", handleKeyDown, true)
+		return () => window.removeEventListener("keydown", handleKeyDown, true)
 	}, [navigatePreview, previewPhotoId])
 
 	return (
@@ -876,6 +885,13 @@ export function App() {
 					role="dialog"
 					aria-modal="true"
 					className="pm-photo-preview"
+					onKeyDown={(event) => {
+						if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+							event.preventDefault()
+							event.stopPropagation()
+							navigatePreview(event.key === "ArrowLeft" ? -1 : 1)
+						}
+					}}
 					onClick={() => setPreviewPhotoId(null)}
 				>
 					<div
