@@ -7,6 +7,7 @@ import {
 	EyeOff,
 	Layers,
 	Maximize2,
+	RefreshCw,
 	Star,
 	X,
 } from "lucide-react"
@@ -46,6 +47,8 @@ interface PhotoMapProps {
 	focusRequest: { id: string; nonce: number } | null
 	fitBoundsNonce: number
 	onOpenPreview: (id: string, clusterPhotoIds?: string[]) => void
+	showMapRefresh: boolean
+	onRefreshMap: () => void
 }
 
 const DEFAULT_CENTER: [number, number] = [25.035, 121.545]
@@ -370,6 +373,8 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 	focusRequest,
 	fitBoundsNonce,
 	onOpenPreview,
+	showMapRefresh,
+	onRefreshMap,
 }) => {
 	const markerMode: MarkerMode = "thumbnail"
 	const clusteringEnabled = true
@@ -1379,8 +1384,19 @@ export const PhotoMap: React.FC<PhotoMapProps> = ({
 			/>
 
 			{/* Bottom-left route summary pill */}
-			{route.stats.stopCount > 0 && (
+			{(route.stats.stopCount > 0 || showMapRefresh) && (
 				<div className="pm-stats-pill">
+					{showMapRefresh && (
+						<button
+							type="button"
+							className="pm-map-refresh-btn"
+							onClick={onRefreshMap}
+							title="更新地圖"
+						>
+							<RefreshCw size={13} />
+							<span>更新地圖</span>
+						</button>
+					)}
 					<div className="pm-stat">
 						<span className="pm-stat-label">
 							{isCurrentlyMerged ? "顯示點 / 總數" : "標記照片"}

@@ -123,6 +123,44 @@ export function App() {
 			const filesToParse = files.filter(
 				(file) => !keptIds.has(buildFileId(file)),
 			)
+			const keptSkipped = preserveEdits
+				? baselineSkipped.filter((file) => fileIds.has(file.id))
+				: []
+
+			const mapPreferredCoverIds = (photosToApply: PhotoRecord[]) => {
+				const pathByOldId = new Map(
+					previous.map((photo) => [photo.id, photo.relativePath]),
+				)
+				const idByPath = new Map(
+					photosToApply.map((photo) => [photo.relativePath, photo.id]),
+				)
+				const alive = new Set(photosToApply.map((photo) => photo.id))
+				return preferredCoverIds
+					.map((id) => {
+						const path = pathByOldId.get(id)
+						if (!path) return id
+						return idByPath.get(path) ?? id
+					})
+					.filter(
+						(id, index, ids) =>
+							alive.has(id) && ids.indexOf(id) === index,
+					)
+			}
+
+			let stagedNewPhotos: PhotoRecord[] = []
+			let stagedSkippedFiles: SkippedFile[] = []
+			const updatePendingMapRefresh = () => {
+				const stagedPhotos = [
+					...demoPhotos,
+					...kept.map((photo) => ({ ...photo, source: "folder" as const })),
+					...stagedNewPhotos,
+				]
+				setPendingMapRefresh({
+					photos: stagedPhotos,
+					skippedFiles: [...keptSkipped, ...stagedSkippedFiles],
+					preferredCoverIds: mapPreferredCoverIds(stagedPhotos),
+				})
+			}
 
 			if (filesToParse.length > 0) {
 				setParsing({
@@ -133,6 +171,7 @@ export function App() {
 			} else {
 				setParsing(null)
 			}
+			updatePendingMapRefresh()
 
 			const originalUrlById = new Map(
 				files.map((file) => [buildFileId(file), URL.createObjectURL(file)]),
@@ -146,6 +185,35 @@ export function App() {
 					setParsing(progress)
 				},
 				2,
+				(photo, skippedFile) => {
+					if (generation !== scanGenRef.current) return
+					if (photo) {
+						const tagged: PhotoRecord = {
+							...photo,
+							source: "folder",
+							originalUrl: originalUrlById.get(photo.id),
+						}
+						const previousEdit = previous.find(
+							(item) => item.relativePath === photo.relativePath,
+						)
+						if (
+							previousEdit?.coordSource === "manual" &&
+							isValidCoord(previousEdit.lat, previousEdit.lng)
+						) {
+							tagged.lat = previousEdit.lat
+							tagged.lng = previousEdit.lng
+							tagged.coordSource = "manual"
+							tagged.selected = previousEdit.selected
+						} else if (previousEdit) {
+							tagged.selected = previousEdit.selected
+						}
+						stagedNewPhotos = [...stagedNewPhotos, tagged]
+					}
+					if (skippedFile) {
+						stagedSkippedFiles = [...stagedSkippedFiles, skippedFile]
+					}
+					updatePendingMapRefresh()
+				},
 			)
 
 			if (generation !== scanGenRef.current) return
@@ -178,32 +246,12 @@ export function App() {
 				...kept.map((photo) => ({ ...photo, source: "folder" as const })),
 				...mergedNew,
 			]
-			const keptSkipped = preserveEdits
-				? baselineSkipped.filter((file) => fileIds.has(file.id))
-				: []
 			const nextSkipped = [...keptSkipped, ...result.skipped]
-			const pathByOldId = new Map(
-				previous.map((photo) => [photo.id, photo.relativePath]),
-			)
-			const idByPath = new Map(
-				nextPhotos.map((photo) => [photo.relativePath, photo.id]),
-			)
-			const alive = new Set(nextPhotos.map((photo) => photo.id))
-			const nextPreferredCoverIds = preferredCoverIds
-				.map((id) => {
-					const path = pathByOldId.get(id)
-					if (!path) return id
-					return idByPath.get(path) ?? id
-				})
-				.filter(
-					(id, index, ids) =>
-						alive.has(id) && ids.indexOf(id) === index,
-				)
 
 			setPendingMapRefresh({
 				photos: nextPhotos,
 				skippedFiles: nextSkipped,
-				preferredCoverIds: nextPreferredCoverIds,
+				preferredCoverIds: mapPreferredCoverIds(nextPhotos),
 			})
 
 			setParsing(null)
@@ -557,11 +605,15 @@ export function App() {
 	}
 
 	const handleApplyPendingMapRefresh = () => {
-		if (!pendingMapRefresh) return
-		setPhotos(pendingMapRefresh.photos)
-		setSkippedFiles(pendingMapRefresh.skippedFiles)
-		setPreferredCoverIds(pendingMapRefresh.preferredCoverIds)
-		setPendingMapRefresh(null)
+		const snapshot = pendingMapRefresh ?? {
+			photos,
+			skippedFiles,
+			preferredCoverIds,
+		}
+		setPhotos(snapshot.photos)
+		setSkippedFiles(snapshot.skippedFiles)
+		setPreferredCoverIds(snapshot.preferredCoverIds)
+		if (!parsing) setPendingMapRefresh(null)
 		setFitBoundsNonce((nonce) => nonce + 1)
 	}
 
@@ -1104,21 +1156,6 @@ export function App() {
 						</div>
 					</div>
 				)}
-				{pendingMapRefresh && (
-					<div className="pm-progress">
-						<div className="pm-progress-file">
-							<span>照片解析完成，地圖尚未更新</span>
-							<button
-								type="button"
-								className="pm-progress-refresh"
-								onClick={handleApplyPendingMapRefresh}
-							>
-								整理地圖
-							</button>
-						</div>
-					</div>
-				)}
-
 				{/* Notice banner */}
 				{notice && (
 					<div className={`pm-notice is-${notice.tone}`}>
@@ -1332,6 +1369,8 @@ export function App() {
 					focusRequest={focusRequest}
 					fitBoundsNonce={fitBoundsNonce}
 					onOpenPreview={handleOpenPreview}
+					showMapRefresh={Boolean(pendingMapRefresh || parsing)}
+					onRefreshMap={handleApplyPendingMapRefresh}
 				/>
 			</main>
 		</div>
