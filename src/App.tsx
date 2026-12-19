@@ -133,8 +133,15 @@ export function App() {
 
 			if (generation !== scanGenRef.current) return
 
+			const originalUrlById = new Map(
+				files.map((file) => [buildFileId(file), URL.createObjectURL(file)]),
+			)
 			const mergedNew = result.photos.map((photo) => {
-				const tagged: PhotoRecord = { ...photo, source: "folder" }
+				const tagged: PhotoRecord = {
+					...photo,
+					source: "folder",
+					originalUrl: originalUrlById.get(photo.id),
+				}
 				if (!preserveEdits) return tagged
 				const prev = previous.find(
 					(item) => item.relativePath === photo.relativePath,
@@ -248,7 +255,9 @@ export function App() {
 					)
 				: []
 			const newPhotos = result.newPhotos
-			const nextPhotos = [...kept, ...newPhotos]
+			const photosById = new Map(kept.map((photo) => [photo.id, photo]))
+			for (const photo of newPhotos) photosById.set(photo.id, photo)
+			const nextPhotos = Array.from(photosById.values())
 			const keptSkipped = baselineSkipped.filter(
 				(file) => !removed.has(file.id),
 			)
@@ -737,6 +746,56 @@ export function App() {
 		() => photos.find((photo) => photo.id === previewPhotoId) ?? null,
 		[photos, previewPhotoId],
 	)
+	const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+	const [previewScale, setPreviewScale] = useState(1)
+
+	useEffect(() => {
+		if (!previewPhoto) {
+			setPreviewUrl(null)
+			setPreviewScale(1)
+			return
+		}
+
+		setPreviewScale(1)
+		let cancelled = false
+		let convertedUrl: string | null = null
+		const lowerName = previewPhoto.name.toLowerCase()
+		const isHeic = lowerName.endsWith(".heic") || lowerName.endsWith(".heif")
+
+		if (previewPhoto.originalUrl && !isHeic) {
+			setPreviewUrl(previewPhoto.originalUrl)
+		} else if (!previewPhoto.originalUrl) {
+			setPreviewUrl(previewPhoto.thumbnail)
+		} else {
+			setPreviewUrl(null)
+		}
+		if (previewPhoto.originalUrl && isHeic) {
+			void (async () => {
+				try {
+					const response = await fetch(previewPhoto.originalUrl!)
+					const blob = await response.blob()
+					const { default: heic2any } = await import("heic2any")
+					const converted = await heic2any({
+						blob,
+						toType: "image/png",
+						quality: 1,
+					})
+					const jpegBlob = Array.isArray(converted) ? converted[0] : converted
+					if (!cancelled && jpegBlob instanceof Blob) {
+						convertedUrl = URL.createObjectURL(jpegBlob)
+						setPreviewUrl(convertedUrl)
+					}
+				} catch {
+					if (!cancelled) setPreviewUrl(null)
+				}
+			})()
+		}
+
+		return () => {
+			cancelled = true
+			if (convertedUrl) URL.revokeObjectURL(convertedUrl)
+		}
+	}, [previewPhoto])
 
 	useEffect(() => {
 		if (!previewPhotoId) return
@@ -749,13 +808,43 @@ export function App() {
 
 	return (
 		<div className="pm-shell">
-			{previewPhoto?.thumbnail && (
+			{previewPhoto && (previewPhoto.originalUrl || previewPhoto.thumbnail) && (
 				<div
-					className="pm-photo-preview"
 					role="dialog"
 					aria-modal="true"
+					className="pm-photo-preview"
 					onClick={() => setPreviewPhotoId(null)}
 				>
+					<div
+						className="pm-photo-preview-toolbar"
+						onClick={(event) => event.stopPropagation()}
+					>
+						<button
+							type="button"
+							onClick={() =>
+								setPreviewScale((scale) => Math.max(0.5, scale - 0.25))
+							}
+							title="縮小"
+						>
+							−
+						</button>
+						<button
+							type="button"
+							onClick={() => setPreviewScale(1)}
+							title="適應螢幕"
+						>
+							{Math.round(previewScale * 100)}%
+						</button>
+						<button
+							type="button"
+							onClick={() =>
+								setPreviewScale((scale) => Math.min(3, scale + 0.25))
+							}
+							title="放大"
+						>
+							＋
+						</button>
+					</div>
 					<button
 						type="button"
 						className="pm-photo-preview-close"
@@ -765,8 +854,17 @@ export function App() {
 						<X size={20} />
 					</button>
 					<img
-						src={previewPhoto.thumbnail}
+						className="pm-photo-preview-image"
+						style={{
+							transform: `scale(${previewScale})`,
+						}}
+						src={previewUrl ?? previewPhoto.thumbnail ?? undefined}
 						alt={previewPhoto.name}
+						onError={() => {
+							if (!previewPhoto.originalUrl) {
+								setPreviewUrl(previewPhoto.thumbnail)
+							}
+						}}
 						onClick={(event) => event.stopPropagation()}
 					/>
 				</div>

@@ -181,6 +181,44 @@ input {
 	box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
 }
 
+.pm-photo-preview {
+	overflow: auto;
+}
+
+.pm-photo-preview-image {
+	transition: transform 120ms ease;
+	transform-origin: center;
+}
+
+.pm-photo-preview-toolbar {
+	position: fixed;
+	top: 18px;
+	left: 50%;
+	z-index: 1;
+	transform: translateX(-50%);
+	display: flex;
+	gap: 4px;
+	padding: 4px;
+	border: 1px solid rgba(255, 255, 255, 0.28);
+	border-radius: 6px;
+	background: rgba(15, 23, 42, 0.88);
+}
+
+.pm-photo-preview-toolbar button {
+	height: 32px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 4px;
+	color: #cbd5e1;
+	background: transparent;
+	cursor: pointer;
+}
+
+.pm-photo-preview-toolbar button.is-active {
+	color: #fff;
+	background: #0f766e;
+}
+
 .pm-photo-preview-close {
 	position: absolute;
 	top: 18px;

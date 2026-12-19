@@ -108,12 +108,12 @@ export const PhotoCard: React.FC<PhotoCardProps> = ({
 					title="放大檢視照片"
 					onClick={(event) => {
 						event.stopPropagation()
-						if (photo.thumbnail) onOpenPreview(photo.id)
+						if (photo.originalUrl || photo.thumbnail) onOpenPreview(photo.id)
 					}}
 					onKeyDown={(event) => {
 						if (event.key === "Enter" || event.key === " ") {
 							event.preventDefault()
-							if (photo.thumbnail) onOpenPreview(photo.id)
+							if (photo.originalUrl || photo.thumbnail) onOpenPreview(photo.id)
 						}
 					}}
 				>

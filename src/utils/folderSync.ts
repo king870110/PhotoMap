@@ -181,10 +181,17 @@ export async function syncMountedFolder(
 		return Boolean(existing && !existing.thumbnail)
 	})
 	if (toFetch.length === 0) {
+		const urlById = new Map(remoteFiles.map((file) => [file.id, file.url]))
+		const refreshedPhotos = existingPhotos
+			.filter((photo) => urlById.has(photo.id))
+			.map((photo) => ({
+				...photo,
+				originalUrl: urlById.get(photo.id),
+			}))
 		return {
 			available: true,
 			totalRemoteFiles: remoteFiles.length,
-			newPhotos: [],
+			newPhotos: refreshedPhotos,
 			newSkipped: [],
 			removedIds,
 			fetchFailedCount: 0,
@@ -241,9 +248,13 @@ export async function syncMountedFolder(
 	)
 
 	// Mark parsed photos as coming from the mounted folder for clean future sync/pruning
+	const urlByDisplayPath = new Map(
+		remoteFiles.map((file) => [file.displayPath, file.url]),
+	)
 	const taggedPhotos: PhotoRecord[] = parsed.photos.map((p) => ({
 		...p,
 		source: "folder",
+		originalUrl: urlByDisplayPath.get(p.relativePath),
 	}))
 
 	return {
