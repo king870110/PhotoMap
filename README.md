@@ -1,122 +1,150 @@
-# PhotoMap — 本機照片地圖與路線工具
+# PhotoMap
 
-一個 100% 在瀏覽器本機運行的「固定資料夾照片＋地圖標記＋路線連線」小工具。所有照片解析、EXIF 讀取、縮圖壓縮與路線排序皆在本機完成，**絕不上傳至任何外部伺服器**。
+PhotoMap 是一個在瀏覽器本機執行的照片地圖與路線工具。使用者指定固定資料夾後，系統會讀取照片的 EXIF 定位、拍攝時間與縮圖，並在地圖上標記、篩選與串聯路線。
 
-## 技術架構與精簡依賴
+照片不會上傳至後端伺服器；解析、縮圖、座標手動修正與偏好設定均在瀏覽器本機處理。
 
-- **前端框架**：React 19 + TypeScript + Vite
-- **地圖引擎**：Leaflet（直接以 React Ref 封裝，零額外 peer dependency 問題）
-- **EXIF 解析**：`exifr`（支援 JPG / PNG / WebP / HEIC / TIFF）
-- **圖示**：`lucide-react`
+## 功能
 
-```
-PhotoMap/
-├── index.html
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-└── src/
-    ├── main.tsx                # 應用程式進入點
-    ├── index.css               # 完整 UI 與地圖標記樣式
-    ├── App.tsx                 # 主狀態管理、匯入、篩選、拖曳與協調邏輯
-    ├── types/
-    │   └── photo.ts            # PhotoRecord / SkippedFile / OrderedPhoto 型別
-    ├── utils/
-    │   ├── geo.ts              # 座標驗證、Haversine 距離、方位角、時間排序與重疊分群
-    │   ├── photoParser.ts      # EXIF 解析、時間退回策略、Canvas 縮圖壓縮與批次併發
-    │   └── demoData.ts         # 台北一日行程內建範例資料（含重疊點與無 GPS 照片）
-    └── components/
-        ├── FilterBar.tsx       # 關鍵字 / 日期區間篩選與狀態分頁
-        ├── PhotoCard.tsx       # 照片清單卡片、勾選開關、手動補座標表單
-        └── PhotoMap.tsx        # Leaflet 地圖、路線箭頭、重疊展開與點地圖補座標模式
-```
+- 固定資料夾來源：Docker 掛載的 `/photos` 資料夾會自動掃描，瀏覽器模式可選擇並記住資料夾。
+- 子資料夾支援：會遞迴讀取資料夾內的圖片。
+- 格式支援：JPG、JPEG、PNG、WebP、HEIC、HEIF、TIFF、GIF、BMP 與 AVIF。
+- HEIC 預覽：瀏覽器無法原生解碼時會使用 `heic2any` 轉換後預覽。
+- EXIF 定位與時間：優先讀取 GPS 與拍攝時間，缺少時間時退回檔案修改時間。
+- 地圖路線：依拍攝時間排序選取的定位照片。
+- 地圖聚合：依縮放層級合併相近點，放大後展開個別照片。
+- 畫面上限：聚合與展開模式每次最多建立 100 個地圖標記。
+- 左側清單分批載入：每次顯示 100 筆，可繼續載入更多。
+- 照片放大：點選卡片或地圖照片可開啟燈箱，支援 `−`／`＋` 縮放與適應螢幕。
+- 原圖來源：Docker 模式可直接載入 `/photos/...` 原圖；瀏覽器模式可在資料夾仍授權時由原始檔案建立預覽連結。
+- 無 GPS 處理：可在地圖點選位置或手動輸入經緯度。
+- 本機快取：照片縮圖、座標修正與偏好設定會保存於 IndexedDB。
+- 路線動畫：支援播放、暫停、進度拖曳、重置與 `0.5×` 至 `64×` 速度切換。
 
-## 核心資料模型
+## 技術架構
 
-```ts
-export interface PhotoRecord {
-	id: string // 穩定去重鍵值 (relativePath::size::lastModified)
-	name: string // 檔名
-	relativePath: string // 資料夾相對路徑
-	size: number // 檔案大小 (bytes)
-	mimeType: string
-	lat: number | null // 緯度（無定位時為 null）
-	lng: number | null // 經度（無定位時為 null）
-	coordSource: "exif" | "manual" | "none"
-	takenAt: number | null // 拍攝時間戳 (ms)
-	takenAtIso: string | null
-	timeSource: "exif" | "file" // 優先 EXIF 拍攝時間，若無退回檔案修改時間
-	thumbnail: string | null // Canvas 縮小後的 JPEG Data URL (≤ 240px)
-	selected: boolean // 是否參與地圖標記與路線連線
-	cameraModel?: string
-	width?: number
-	height?: number
-	isDemo?: boolean
-}
+- React 19
+- TypeScript
+- Vite
+- Leaflet
+- `exifr`
+- `heic2any`
+- IndexedDB
+- Nginx Docker 靜態服務
+
+主要目錄：
+
+```text
+src/
+├── App.tsx                 主畫面與資料夾流程
+├── components/
+│   ├── FilterBar.tsx       篩選與分頁工具列
+│   ├── PhotoCard.tsx       左側照片卡片
+│   ├── PhotoMap.tsx        地圖、聚合、燈箱互動與路線動畫
+│   └── RoutePlayer.tsx     路線動畫播放器
+├── types/                  PhotoRecord 與地圖型別
+└── utils/
+    ├── folderSync.ts       掛載資料夾掃描與同步
+    ├── geo.ts              路線、座標與聚合演算法
+    ├── localFolder.ts      瀏覽器資料夾選擇與權限
+    ├── photoParser.ts      EXIF 與縮圖解析
+    └── storage.ts          IndexedDB 本機快取
 ```
 
-## 安裝與啟動
+## 本機開發
 
-> 需求：Node.js 18+（已驗證於 macOS / Windows 桌面瀏覽器）
+需求：Node.js 18 或以上。
 
 ```bash
-# 1. 安裝依賴
 npm install
-
-# 2. 啟動開發伺服器（瀏覽器自動開啟 http://localhost:5173）
 npm run dev
-
-# 3. 型別檢查與正式建置
 npm run typecheck
 npm run build
-
-# 4. 預覽正式建置結果
 npm run preview
 ```
 
-## Docker 啟動方式（免安裝 Node.js）
+預設開發網址：`http://localhost:5173`
 
-專案提供多階段建置的 [Dockerfile](Dockerfile)（Node 22 建置 + Nginx Alpine 提供靜態檔案，所有照片解析依然 100% 在瀏覽器本機執行）。
+## Docker 啟動
 
-### 使用 Docker Compose（推薦）
+### Docker Compose
+
+專案可將任意本機資料夾掛載到容器的 `/photos`。
+
+預設掛載 `./photos`：
 
 ```bash
-# 建置並於背景啟動（預設監聽 http://localhost:8080）
+# 建置並於背景啟動
 docker compose up -d --build
 
-# 如需自訂埠號（例如 3000）
-PORT=3000 docker compose up -d --build
-
-# 查看狀態 / 日誌 / 停止並移除容器
+# 檢查狀態
 docker compose ps
+
+# 查看日誌
 docker compose logs -f
+
+# 停止容器
 docker compose down
 ```
 
-### 僅使用 Docker 指令
+瀏覽器開啟：`http://localhost:8080`
+
+健康檢查：`http://localhost:8080/healthz`
+
+若資料夾位於其他位置，可建立 `.env`：
+
+```env
+PHOTOS_DIR=/Users/your-name/Pictures
+PORT=8080
+```
+
+再啟動：
+
+```bash
+docker compose up -d --build
+```
+
+### 只使用 Docker
 
 ```bash
 docker build -t photomap:local .
-docker run -d --name photomap -p 8080:80 photomap:local
+docker run -d --name photomap -p 8080:80 \
+  -v /absolute/path/to/photos:/usr/share/nginx/photos:ro \
+  photomap:local
 ```
 
-> 瀏覽器開啟 `http://localhost:8080` 即可使用（健康檢查端點：`http://localhost:8080/healthz`）。
+## 固定資料夾操作
 
-## 功能亮點
+### Docker 模式
 
-1. **固定資料夾來源**：Docker 模式會自動讀取掛載的 `/photos` 資料夾；瀏覽器模式可選擇資料夾並記住，同一資料夾會自動成為持續來源，不再逐張匯入。
-2. **即時篩選與同步更新**：關鍵字、日期區間與勾選狀態變動時，地圖標記與路線會即時重算同步，且不重複掃描原圖。
-3. **標記與預覽**：支援「編號圓點」與「縮圖氣泡」雙模式切換；起點（綠）、途經（青）、終點（紅）色彩區分；Hover 顯示精簡預覽，點擊顯示詳細卡片並支援一鍵複製經緯度。
-4. **時間排序與路線連線**：自動依拍攝時間由舊到新連線，附上行進方向箭頭、距離與時間跨度統計，支援顯示／隱藏路線切換。
-5. **動態縮放聚合與自訂封面**：地圖縮小時自動將相近照片聚合成單一代表縮圖（並顯示張數與順序區間），放大時逐步拆開顯示更多點位；支援切換預設封面規則（最早／最新一張），也可點擊聚合點彈窗或左側清單 ★ 指定任一張照片為區域封面。
-6. **重疊座標展開處理**：放大至近距離（Z18+）或關閉聚合模式時，距離小於 15 公尺的相近／相同座標會以螢幕像素扇形展開並以虛線連回真實 GPS 圓點。
-7. **無 GPS 與異常檔案處理**：無定位照片獨立列出於「無定位」分頁，預設略過不畫線，並直接支援「點地圖補座標」與「輸入經緯度」；不支援或損毀檔案會跳過並顯示友善說明於「已略過」分頁。
-8. **OpenStreetMap 預設底圖與離線網格**：預設採用 OpenStreetMap（`tile.openstreetmap.org`），並保留 CartoDB 簡潔淺色底圖與無外部連線的「離線網格」模式供切換。
-9. **本機自動保存（IndexedDB）**：匯入過的照片縮圖、座標、自訂封面與偏好設定會自動儲存在瀏覽器本機 IndexedDB，重新整理或重開分頁無須重新匯入（點擊「清空清單」可一併清除快取）。
-10. **路線時間動畫播放**：點擊地圖下方「播放路線動畫」即可依拍攝時間順序平滑推進，支援播放／暫停、拖曳時間進度條、速度切換（`0.5×` / `1×` / `2×` / `4×`）與即時照片預覽。
-11. **內建範例資料**：點擊「載入範例資料立即體驗」即可立刻測試路線連線、縮放聚合、自訂封面、時間動畫與手動補座標流程。
+將照片放入掛載資料夾後，重新整理頁面或點「重新掃描」即可更新。容器只負責讀取與提供原圖，EXIF 與縮圖解析仍在瀏覽器執行。
+
+### 一般瀏覽器模式
+
+點「選擇資料夾」並授權資料夾讀取。支援 File System Access API 的瀏覽器可記住資料夾，並下次重新授權後繼續使用。
+
+瀏覽器模式支援動態掃描資料夾，但關閉分頁、重新整理或瀏覽器結束後，解析中的批次會中止。Docker 持續運行不代表瀏覽器解析會在背景持續執行。
+
+## HEIC / HEIF
+
+HEIC 可讀取 EXIF，但瀏覽器縮圖支援取決於瀏覽器與作業系統：
+
+- 已支援 HEIC 解碼：可直接產生縮圖。
+- 未支援：系統會嘗試 `heic2any` 在瀏覽器中轉換。
+- 放大預覽：會嘗試讀取原圖並轉換，不使用縮圖做放大來源。
+
+HEIC 選擇與轉換不會修改原始檔案。
+
+## 資料保存與刪除
+
+- 照片資料與偏好會儲存在瀏覽器 IndexedDB。
+- 點左側垃圾桶只移除瀏覽器清單中的紀錄，不刪除磁碟原檔。
+- 「清空清單」會清除快取紀錄；不會刪除掛載或本機資料夾中的照片。
+- 原始照片仍由資料夾或瀏覽器檔案來源提供。
 
 ## 注意事項
 
-- 桌面版 Chrome / Firefox 通常不支援直接解碼 HEIC 圖片縮圖，但 `exifr` 仍可嘗試讀取其 GPS 與拍攝時間；若無法產生縮圖，會以相機圖示佔位並正常標記於地圖上。
-- 外部地圖圖磚（CartoDB / OpenStreetMap）需要網路連線才能載入街道背景；若處於完全離線環境，請將右上角底圖切換為「離線網格」。
+- 瀏覽器解析需要頁面保持開啟；Docker 容器不會代替瀏覽器執行 EXIF／縮圖解析。
+- Chrome 或 Edge 可透過資料夾記憶功能較完整使用固定資料夾；Safari／Firefox 的支援與權限行為可能不同。
+- OpenStreetMap 圖磚需要網路連線；離線時可切換為離線網格底圖。
+- 原圖放大品質取決於原始檔案及瀏覽器的 HEIC 解碼／轉換能力。
