@@ -177,7 +177,6 @@ function buildMarkerIcon(
 			html: `
         <div class="pm-thumb-marker${activeClass}${manualClass}" style="--pin-color:${color}">
           <img src="${escapeHtml(photo.thumbnail)}" alt="${escapeHtml(photo.name)}" />
-          <span class="pm-thumb-order">${photo.order}</span>
         </div>
       `,
 			iconSize: [46, 46],
@@ -190,9 +189,7 @@ function buildMarkerIcon(
 	return L.divIcon({
 		className: "pm-marker-wrapper",
 		html: `
-      <div class="pm-num-marker${activeClass}${manualClass}" style="--pin-color:${color}">
-        <span>${photo.order}</span>
-      </div>
+      <div class="pm-num-marker${activeClass}${manualClass}" style="--pin-color:${color}"></div>
     `,
 		iconSize: [32, 32],
 		iconAnchor: [16, 16],
@@ -213,10 +210,7 @@ function buildClusterIcon(
 	const pinnedDot = cluster.isUserPinnedCover
 		? `<span class="pm-cluster-pin" title="已自訂封面">★</span>`
 		: ""
-	const rangeLabel =
-		cluster.minOrder === cluster.maxOrder
-			? `#${cluster.minOrder}`
-			: `#${cluster.minOrder}–${cluster.maxOrder}`
+	const countBadge = count > 1 ? `<span class="pm-cluster-count">${count} 張</span>` : ""
 
 	const media = cover.thumbnail
 		? `<img src="${escapeHtml(cover.thumbnail)}" alt="${escapeHtml(cover.name)}" />`
@@ -231,8 +225,7 @@ function buildClusterIcon(
           ${media}
         </div>
         ${pinnedDot}
-        <span class="pm-cluster-range">${rangeLabel}</span>
-        <span class="pm-cluster-count">${count}</span>
+        ${countBadge}
       </div>
     `,
 		iconSize: [60, 60],
