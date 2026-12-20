@@ -91,6 +91,12 @@ docker compose down
 
 健康檢查：`http://localhost:8080/healthz`
 
+## GitHub Pages 部署
+
+GitHub Pages 建置會使用專案頁路徑 `/PhotoMap/`；Docker 與本機建置預設使用根路徑 `/`。將變更推送到 `main` 後，GitHub Actions 會自動建置並部署網站；也可在 Actions 頁面手動執行 `Deploy to GitHub Pages`。
+
+首次部署前，請至儲存庫 **Settings → Pages**，將 **Build and deployment → Source** 設為 **GitHub Actions**。部署完成後可透過 `https://king870110.github.io/PhotoMap/` 開啟。
+
 若資料夾位於其他位置，可建立 `.env`：
 
 ```env
